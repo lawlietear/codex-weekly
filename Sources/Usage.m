@@ -143,7 +143,7 @@ NSString *CWAccountKey(NSDictionary *account) {
     };
     NSMutableDictionary *result;
     @try {
-        if (request(@1,@"initialize",@{@"clientInfo":@{@"name":@"CodexWeekly",@"version":@"2.6.8"}},error)) {
+        if (request(@1,@"initialize",@{@"clientInfo":@{@"name":@"CodexWeekly",@"version":@"2.6.9"}},error)) {
             send(@{@"method":@"initialized"});
             NSError *limitsError = nil;
             NSDictionary *limits = request(@3,@"account/rateLimits/read",nil,&limitsError);
