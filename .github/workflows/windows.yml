@@ -1,0 +1,50 @@
+name: Windows x64
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: Windows
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Set fixture time zone and install locked dependencies
+        run: |
+          Set-TimeZone -Id "China Standard Time"
+          uv python install (Get-Content .python-version -Raw).Trim()
+          uv sync --locked --group build
+      - name: Test
+        run: uv run --locked --group build python -B -m unittest discover -s . -p "test_*.py" -v
+      - name: Package
+        run: uv run --locked --group build powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1
+      - name: Check version and bundled resources
+        run: |
+          $exe = Get-Item dist/CodexWeekly.exe
+          $version = uv run --locked --group build python -c "import codex_weekly; print(codex_weekly.APP_VERSION)"
+          if (!$version -or $exe.VersionInfo.ProductVersion -ne $version) { throw "Wrong EXE version" }
+          $files = uv run --locked --group build pyi-archive_viewer -l -b $exe.FullName
+          if ($LASTEXITCODE) { throw "Cannot inspect EXE" }
+          foreach ($file in 'Mini/type.json','Mini/type.png','analysis.html','analysis-data.js','analysis-ui.js','analysis-cover.jpg','Themes/storm.png','Themes/archive.png','Themes/letter.png','AppIcon.png') {
+            if (($files -replace '\\\\','/' -replace '\\','/') -notcontains "Resources/$file") { throw "Missing $file" }
+          }
+          Get-FileHash $exe.FullName -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CodexWeekly-Windows-x64
+          path: Windows/dist/CodexWeekly.exe
+          if-no-files-found: error
+          retention-days: 7
