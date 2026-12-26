@@ -93,7 +93,8 @@ const CWAnalysis = (() => {
   function quotaReadings(data) {
     const evidence=[];
     for (const row of data.days || []) {
-      evidence.push({at:row.firstAt,used:row.firstUsedPercent,reset:row.firstReset,duration:row.longDurationMins,limitId:row.limitId,source:'daily'});
+      // The summary only stores the final meter and duration. Mixed days need the original hourly evidence.
+      if (!row.quotaChanged) evidence.push({at:row.firstAt,used:row.firstUsedPercent,reset:row.firstReset,duration:row.longDurationMins,limitId:row.limitId,source:'daily'});
       const reset=valid(row.lastReset)?row.lastReset:!row.resetObserved&&!row.discontinuity&&!row.quotaChanged?row.firstReset:null;
       evidence.push({at:row.lastAt,used:row.lastUsedPercent,reset,duration:row.longDurationMins,limitId:row.limitId,source:'daily'});
     }
@@ -209,7 +210,7 @@ const CWAnalysis = (() => {
     }
     if (valid(quota.reset)) {
       const next=quota.at+WEEK,delay=(next-quota.reset)/86400;
-      if (quota.reset>quota.at && delay>=0 && delay<=7) {
+      if (quota.reset>now && delay>=0 && delay<=7) {
         const cost=delay*DAILY_REFERENCE,net=quota.used-cost;
         Object.assign(game,{delayDays:delay,restoredPoints:quota.used,costPoints:cost,netPoints:net,originalResetAt:quota.reset,hypotheticalResetAt:next,modelLevel:Math.abs(net)<0.005?'even':net>0?'gain':'loss'});
         game.modelText=`如果现在重置，相当于${net>=0?'多用':'少用'} ${(Math.abs(net)<0.005?0:Math.abs(net)).toFixed(2)}%`;

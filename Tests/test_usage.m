@@ -31,9 +31,9 @@ static void RunCumulativeRegressionTests(JSContext *js) {
     [js evaluateScript:@"var monthLedger={hourlySamples:[{at:Date.parse('2026-09-30T12:00:00')/1000,used:35,reset:Date.parse('2026-10-04T00:00:00')/1000,duration:10080,limitId:'codex'},{at:Date.parse('2026-10-02T01:00:00')/1000,used:8,reset:Date.parse('2026-10-08T00:00:00')/1000,duration:10080,limitId:'codex'},{at:Date.parse('2026-10-03T01:00:00')/1000,used:20,reset:Date.parse('2026-10-08T00:00:00')/1000,duration:10080,limitId:'codex'}],resetEvents:[{id:'month-end',limitId:'codex',at:Date.parse('2026-10-01T00:00:00')/1000,observedAt:Date.parse('2026-10-02T01:00:00')/1000,previousAt:Date.parse('2026-09-30T23:59:00')/1000,previousResetAt:Date.parse('2026-10-04T00:00:00')/1000,newResetAt:Date.parse('2026-10-08T00:00:00')/1000,beforeUsed:70,afterUsed:8,date:'2026-10-01'}]};"];
     Check([[js evaluateScript:@"CWAnalysis.cumulativeQuota(monthLedger,'2026-09-01','2026-09-30').points===70 && CWAnalysis.cumulativeQuota(monthLedger,'2026-10-01','2026-10-31').points===20"] toBool],@"month-end reset assigns old-cycle growth to previousAt and keeps it out of October");
     [js evaluateScript:@"var exBase=Date.parse('2026-10-30T00:00:00')/1000, exq=(day,used,cycle,limit='codex')=>({at:exBase+day*86400+3600,used,reset:exBase+cycle*86400+604800,duration:10080,limitId:limit}), exPositive={today:'2026-11-02',hourlySamples:[exq(0,20,0),exq(1,20,1),exq(2,20,2),exq(3,20,3)],resetEvents:[{date:'2026-10-31',netPoints:999,netUpper:1000}]}, exNegative={today:'2026-11-02',hourlySamples:[exq(0,40,0),exq(2,50,0)]}, exUnknown={today:'2026-11-02'}, exIncompatible={today:'2026-11-02',hourlySamples:[exq(0,20,0),exq(1,20,1,'other')]};"];
-    Check([[js evaluateScript:@"(()=>{const r=CWAnalysis.cumulativeExcess(exPositive,'2026-10-30','2026-11-05');return r.points===80 && r.referenceDays===4 && r.referencePoints===58 && r.netPoints===22 && r.partial && !r.incompatible;})()"] toBool],@"cumulative difference uses four inclusive natural days across the week and month boundary, independent of ledger gain");
-    Check([[js evaluateScript:@"(()=>{const r=CWAnalysis.cumulativeExcess(exNegative,'2026-10-30','2026-11-02');return r.points===50 && r.referenceDays===4 && r.netPoints===-8 && r.partial;})()"] toBool],@"incomplete negative difference remains a lower bound");
-    Check([[js evaluateScript:@"(()=>{const u=CWAnalysis.cumulativeExcess(exUnknown,'2026-10-30','2026-11-05'),i=CWAnalysis.cumulativeExcess(exIncompatible,'2026-10-30','2026-11-02');return u.referenceDays===4 && u.referencePoints===58 && u.points===null && u.netPoints===null && i.incompatible && i.points===null && i.netPoints===null;})()"] toBool],@"unknown and incompatible cumulative differences never become zero");
+    Check([[js evaluateScript:@"(()=>{const r=CWAnalysis.cumulativeExcess(exPositive,'2026-10-30','2026-11-05');return r.points===80 && r.referenceDays===4 && Math.abs(r.referencePoints-400/7)<1e-9 && Math.abs(r.netPoints-(80-400/7))<1e-9 && r.partial && !r.incompatible;})()"] toBool],@"cumulative difference uses four inclusive natural days across the week and month boundary, independent of ledger gain");
+    Check([[js evaluateScript:@"(()=>{const r=CWAnalysis.cumulativeExcess(exNegative,'2026-10-30','2026-11-02');return r.points===50 && r.referenceDays===4 && Math.abs(r.netPoints-(50-400/7))<1e-9 && r.partial;})()"] toBool],@"incomplete negative difference remains a lower bound");
+    Check([[js evaluateScript:@"(()=>{const u=CWAnalysis.cumulativeExcess(exUnknown,'2026-10-30','2026-11-05'),i=CWAnalysis.cumulativeExcess(exIncompatible,'2026-10-30','2026-11-02');return u.referenceDays===4 && Math.abs(u.referencePoints-400/7)<1e-9 && u.points===null && u.netPoints===null && i.incompatible && i.points===null && i.netPoints===null;})()"] toBool],@"unknown and incompatible cumulative differences never become zero");
     printf("Cumulative usage regression checks: %lu passed\n",(unsigned long)(passed-startCount));
 }
 static void RunQuotaUnificationTests(JSContext *js, NSString *root) {
@@ -336,7 +336,7 @@ static NSDictionary *FrozenQuotaSummary(NSDictionary *data, JSContext *js) {
       @"month":@{@"points":month[@"points"] ?: NSNull.null,@"referenceDays":month[@"referenceDays"] ?: NSNull.null,@"referencePoints":month[@"referencePoints"] ?: NSNull.null,@"netPoints":month[@"netPoints"] ?: NSNull.null},
       @"daily":@{@"kind":daily[@"kind"] ?: NSNull.null,@"value":daily[@"value"] ?: NSNull.null,@"label":daily[@"label"] ?: NSNull.null},
       @"resetHistory":@{@"count":@(resets.count),@"knownCount":@(knownResets),@"unknownCount":@(unknownResets),@"netPoints":@(resetNet)},
-      @"storedResetEvents":@([data[@"resetEvents"] count]),@"sessionQuotaSamples":@([data[@"sessionQuotaSamples"] count])};
+      @"storedResetEvents":@([data[@"resetEvents"] count])};
 }
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
@@ -391,6 +391,12 @@ int main(int argc, const char *argv[]) {
         NSDictionary *parsed = CWParseLimits(limits,&error);
         Check([parsed[@"long"][@"usedPercent"] isEqual:@42] && [parsed[@"short"][@"windowDurationMins"] isEqual:@300],@"non-codex bucket and swapped windows");
         Check(!CWParseLimits(@{@"rateLimits":@{@"primary":@{@"usedPercent":NSNull.null}}},&error),@"missing quota is not zero");
+        NSDictionary *validBucket = @{@"primary":@{@"usedPercent":@0,@"windowDurationMins":@10080}};
+        NSDictionary *badBucket = @{@"primary":@{@"usedPercent":@NO,@"windowDurationMins":@20160}};
+        parsed = CWParseLimits(@{@"rateLimitsByLimitId":@{@"codex":@{}},@"rateLimits":validBucket},nil);
+        Check([parsed[@"long"][@"usedPercent"] isEqual:@0],@"empty codex bucket falls back to valid legacy quota");
+        parsed = CWParseLimits(@{@"rateLimitsByLimitId":@{@"codex":badBucket,@"valid":validBucket}},nil);
+        Check([parsed[@"limitId"] isEqual:@"valid"],@"boolean quota is not a numeric reading");
         parsed = CWParseLimits(@{@"rateLimits":@{@"primary":@{@"usedPercent":@120,@"windowDurationMins":@10080}}},nil);
         Check([parsed[@"long"][@"usedPercent"] isEqual:@100] && !parsed[@"short"],@"clamp quota and hide absent short window");
         Check([CWResetText(@(Date(@"2026-10-20 00:00:00").timeIntervalSince1970),Date(@"2026-10-13 00:00:01")) containsString:@"6天23小时59分"],@"reset countdown floors rather than rounds up");
@@ -414,10 +420,11 @@ int main(int argc, const char *argv[]) {
             @"reset balance, used readings, and timestamp evidence survive native storage reload");
         [ledger observeUsage:Usage(90,ledgerStart+86400+604800,@"a") at:[NSDate dateWithTimeIntervalSince1970:ledgerStart+3*86400-60] error:nil];
         [ledger observeUsage:Usage(0,ledgerStart+3*86400+604800,@"a") at:[NSDate dateWithTimeIntervalSince1970:ledgerStart+3*86400+60] error:nil];
-        event=ledger.data[@"accounts"][@"a"][@"resetEvents"][[NSString stringWithFormat:@"codex:%.0f",ledgerStart+3*86400+604800]];
+        event=ledger.data[@"accounts"][@"a"][@"resetEvents"][[NSString stringWithFormat:@"codex:%.0f",ledgerStart+3*86400+60]];
         Check(fabs([event[@"netPoints"] doubleValue]-(90-2*100.0/7))<1e-9 && [event[@"elapsedDays"] isEqual:@2],@"the next reset uses its own two-day interval and does not reuse the earlier cycle");
+        [ledger observeUsage:Usage(30,ledgerStart+3*86400+604800,@"a") at:[NSDate dateWithTimeIntervalSince1970:ledgerStart+3*86400+3600] error:nil];
         [ledger observeUsage:Usage(0,ledgerStart+4*86400+604800,@"a") at:[NSDate dateWithTimeIntervalSince1970:ledgerStart+4*86400+60] error:nil];
-        event=ledger.data[@"accounts"][@"a"][@"resetEvents"][[NSString stringWithFormat:@"codex:%.0f",ledgerStart+4*86400+604800]];
+        event=ledger.data[@"accounts"][@"a"][@"resetEvents"][[NSString stringWithFormat:@"codex:%.0f",ledgerStart+4*86400+60]];
         Check([event[@"netPoints"] isEqual:NSNull.null] && [event[@"status"] isEqual:@"unknown_gap"],@"a reset after an observation gap is retained without invented gain");
         [ledger observeUsage:Usage(40,ledgerStart+4*86400+604801,@"a") at:[NSDate dateWithTimeIntervalSince1970:ledgerStart+4*86400+120] error:nil];
         Check([ledger.data[@"accounts"][@"a"][@"resetEvents"] count]==3,@"a reset date correction does not create another ledger event");
@@ -426,35 +433,42 @@ int main(int argc, const char *argv[]) {
         [scheduled observeUsage:Usage(0,ledgerStart+2*604800,@"a") at:[NSDate dateWithTimeIntervalSince1970:ledgerStart+604800+60] error:nil];
         event=[scheduled.data[@"accounts"][@"a"][@"resetEvents"] allValues].firstObject;
         Check([event[@"kind"] isEqual:@"scheduled"] && fabs([event[@"netPoints"] doubleValue]+10)<0.001,@"scheduled resets also record the personal daily-reference balance");
-        Check([h recordUsage:Usage(20,100,@"a") at:Date(@"2026-10-13 10:00:00") error:&error] && [[h rowsForAccount:@"a"].firstObject[@"observedQuotaPoints"] isEqual:@0],@"first sample is baseline, not all previous consumption");
+        long resetA = Date(@"2026-10-19 12:00:00").timeIntervalSince1970;
+        long resetB = Date(@"2026-10-20 12:30:00").timeIntervalSince1970;
+        Check([h recordUsage:Usage(20,resetA,@"a") at:Date(@"2026-10-13 10:00:00") error:&error] && [[h rowsForAccount:@"a"].firstObject[@"observedQuotaPoints"] isEqual:@0],@"first sample is baseline, not all previous consumption");
         Check(![h isRecordDueAt:Date(@"2026-10-13 10:59:59") account:@"a"] && [h isRecordDueAt:Date(@"2026-10-13 11:00:00") account:@"a"],@"save is due only after one full hour");
         UsageHistory *restarted = [[UsageHistory alloc] initWithPath:h.path];
         Check(![restarted isRecordDueAt:Date(@"2026-10-13 10:10:00") account:@"a"] && [restarted isRecordDueAt:Date(@"2026-10-13 10:10:00") account:@"new-account"],@"hourly save guard survives restart and stays account-specific");
-        [h recordUsage:Usage(24,100,@"a") at:Date(@"2026-10-13 10:05:00") error:nil];
-        [h recordUsage:Usage(24,100,@"a") at:Date(@"2026-10-13 10:06:00") error:nil];
+        NSMutableDictionary *withShort = Usage(24,resetA,@"a");
+        withShort[@"short"] = @{@"usedPercent":@12,@"windowDurationMins":@300};
+        [h recordUsage:withShort at:Date(@"2026-10-13 11:00:00") error:nil];
+        [h recordUsage:Usage(24,resetA,@"a") at:Date(@"2026-10-13 12:00:00") error:nil];
+        Check(![h rowsForAccount:@"a"].firstObject[@"shortUsedPercent"] &&
+              [[[h.data[@"accounts"][@"a"][@"hourlySamples"] allValues] valueForKey:@"shortUsedPercent"] containsObject:@12],
+              @"expired short window does not leak into the latest summary or erase its hourly sample");
         Check([[h rowsForAccount:@"a"].firstObject[@"observedQuotaPoints"] isEqual:@4],@"increments only and duplicate refresh does not double count");
-        [h recordUsage:Usage(2,200,@"a") at:Date(@"2026-10-13 10:10:00") error:nil];
-        Check([[h rowsForAccount:@"a"].firstObject[@"observedQuotaPoints"] isEqual:@6] && [[h rowsForAccount:@"a"].firstObject[@"resetObserved"] boolValue],@"reset starts a new segment and marks partial record");
-        [h recordUsage:Usage(3,201,@"a") at:Date(@"2026-10-13 10:15:00") error:nil];
-        Check([[h rowsForAccount:@"a"].firstObject[@"observedQuotaPoints"] isEqual:@6],@"reset timestamp adjustment without usage drop is not added as new consumption");
-        [h recordUsage:Usage(8,201,@"a") at:Date(@"2026-10-13 12:00:00") error:nil];
-        Check([[h rowsForAccount:@"a"].firstObject[@"gapObserved"] boolValue],@"offline gap is identified");
-        [h recordUsage:Usage(15,201,@"a") at:Date(@"2026-10-14 00:01:00") error:nil];
+        [h recordUsage:Usage(2,resetB,@"a") at:Date(@"2026-10-13 13:00:00") error:nil];
+        Check([[h rowsForAccount:@"a"].firstObject[@"observedQuotaPoints"] isEqual:@6] && [[h rowsForAccount:@"a"].firstObject[@"partial"] boolValue] && [h.data[@"accounts"][@"a"][@"resetEvents"] count]==1,@"reset starts a new segment and marks partial record");
+        [h recordUsage:Usage(3,resetB+1,@"a") at:Date(@"2026-10-13 14:00:00") error:nil];
+        Check([[h rowsForAccount:@"a"].firstObject[@"observedQuotaPoints"] isEqual:@7] && [h.data[@"accounts"][@"a"][@"resetEvents"] count]==1,@"schedule correction keeps same-cycle growth without another reset");
+        [h recordUsage:Usage(8,resetB+1,@"a") at:Date(@"2026-10-13 16:00:00") error:nil];
+        Check([CWCollectionStatus(h.data[@"accounts"][@"a"],Date(@"2026-10-13 18:00:00")) containsString:@"距保存 120 分钟"],@"offline gap is identified");
+        [h recordUsage:Usage(15,resetB+1,@"a") at:Date(@"2026-10-14 00:01:00") error:nil];
         Check([[h rowsForAccount:@"a"].firstObject[@"observedQuotaPoints"] isEqual:@0],@"cross-midnight growth is not misattributed");
-        [h recordUsage:Usage(40,100,@"b") at:Date(@"2026-10-14 01:00:00") error:nil];
+        [h recordUsage:Usage(40,resetA,@"b") at:Date(@"2026-10-14 01:00:00") error:nil];
         Check([h rowsForAccount:@"b"].count == 1 && [h rowsForAccount:@"a"].count == 2,@"different accounts retain separate history");
-        h = [[UsageHistory alloc] initWithPath:h.path]; [h recordUsage:Usage(18,201,@"a") at:Date(@"2026-10-14 00:06:00") error:nil];
+        h = [[UsageHistory alloc] initWithPath:h.path]; [h recordUsage:Usage(18,resetB+1,@"a") at:Date(@"2026-10-14 01:01:00") error:nil];
         Check([[h rowsForAccount:@"a"].firstObject[@"observedQuotaPoints"] isEqual:@3],@"sampling baseline survives restart");
-        NSMutableDictionary *tokenUsage = Usage(18,201,@"a"); tokenUsage[@"tokens"] = @{@"summary":@{@"lifetimeTokens":@100000},@"dailyUsageBuckets":@[@{@"startDate":@"2026-10-12",@"tokens":@12345},@{@"startDate":@"2026-10-11",@"tokens":@0},@{@"startDate":@"bad",@"tokens":@99}]};
-        [h recordUsage:tokenUsage at:Date(@"2026-10-14 00:07:00") error:nil];
+        NSMutableDictionary *tokenUsage = Usage(18,resetB+1,@"a"); tokenUsage[@"tokens"] = @{@"summary":@{@"lifetimeTokens":@100000},@"dailyUsageBuckets":@[@{@"startDate":@"2026-10-12",@"tokens":@12345},@{@"startDate":@"2026-10-11",@"tokens":@0},@{@"startDate":@"bad",@"tokens":@99}]};
+        [h recordUsage:tokenUsage at:Date(@"2026-10-14 02:01:00") error:nil];
         NSArray *rows = [h rowsForAccount:@"a"];
         Check(rows.count == 4 && !rows.firstObject[@"tokens"] && [rows.lastObject[@"tokens"] isEqual:@0],@"token backfill keeps server dates, null differs from true zero");
-        [h recordUsage:Usage(19,201,@"a") at:Date(@"2026-10-14 00:08:00") error:nil];
+        [h recordUsage:Usage(19,resetB+1,@"a") at:Date(@"2026-10-14 03:01:00") error:nil];
         Check([h rowsForAccount:@"a"].count == 4 && [h.data[@"accounts"][@"a"][@"tokenSummary"][@"lifetimeTokens"] isEqual:@100000],@"token failure does not erase historical tokens or summary");
-        NSMutableDictionary *nullSummary = Usage(19,201,@"a"); nullSummary[@"tokens"] = @{@"summary":@{@"lifetimeTokens":NSNull.null},@"dailyUsageBuckets":@[]}; [h recordUsage:nullSummary at:Date(@"2026-10-14 00:08:30") error:nil];
+        NSMutableDictionary *nullSummary = Usage(19,resetB+1,@"a"); nullSummary[@"tokens"] = @{@"summary":@{@"lifetimeTokens":NSNull.null},@"dailyUsageBuckets":@[]}; [h recordUsage:nullSummary at:Date(@"2026-10-14 04:01:00") error:nil];
         Check([h.data[@"accounts"][@"a"][@"tokenSummary"][@"lifetimeTokens"] isEqual:@100000],@"nullable token metric preserves last available summary");
         Check([[h CSVForAccount:@"a"] containsString:@"2026-10-12,,,,,12345"],@"CSV exports unknown quota as empty and preserves token count");
-        NSMutableDictionary *changed = Usage(20,201,@"a"); changed[@"limitId"] = @"new-bucket"; [h recordUsage:changed at:Date(@"2026-10-14 00:09:00") error:nil];
+        NSMutableDictionary *changed = Usage(20,resetB+1,@"a"); changed[@"limitId"] = @"new-bucket"; [h recordUsage:changed at:Date(@"2026-10-14 05:01:00") error:nil];
         Check(![h rowsForAccount:@"a"].firstObject[@"observedQuotaPoints"],@"incomparable quota buckets do not mix percentages");
         UsageHistory *daily = [[UsageHistory alloc] initWithPath:[root stringByAppendingPathComponent:@"daily-activity.json"]];
         NSMutableDictionary *firstDay = Usage(10,201,@"a"); firstDay[@"activity"] = @{@"threads":@[@{@"id":@"t1",@"title":@"第一天修复",@"project":@"项目",@"cwd":@"/project",@"updatedDay":@"2026-10-13",@"updatedAt":@(Date(@"2026-10-13 10:00:00").timeIntervalSince1970)}]};
@@ -464,11 +478,23 @@ int main(int argc, const char *argv[]) {
         NSDictionary *activityDays = daily.data[@"accounts"][@"a"][@"activityDays"];
         Check([activityDays[@"2026-10-13"][@"t1"][@"title"] isEqual:@"第一天修复"] && [activityDays[@"2026-10-14"][@"t1"][@"title"] isEqual:@"第二天完善"] && ![activityDays[@"2026-10-13"][@"t1"][@"inferred"] boolValue],@"daily task observations survive next-day rename and restart");
         NSDictionary *profile = h.data[@"accounts"][@"a"];
-        Check([CWCollectionStatus(profile,Date(@"2026-10-14 02:00:00")) containsString:@"距保存"] && ![CWCollectionStatus(profile,Date(@"2026-10-14 02:00:00")) containsString:@"Token"],@"panel collection status retains save age without token-through placeholder");
+        Check([CWCollectionStatus(profile,Date(@"2026-10-14 07:00:00")) containsString:@"距保存"] && ![CWCollectionStatus(profile,Date(@"2026-10-14 07:00:00")) containsString:@"Token"],@"panel collection status retains save age without token-through placeholder");
         NSString *bad = [root stringByAppendingPathComponent:@"broken.json"]; [@"not JSON" writeToFile:bad atomically:YES encoding:NSUTF8StringEncoding error:nil];
         UsageHistory *broken = [[UsageHistory alloc] initWithPath:bad]; Check(![broken recordUsage:Usage(1,10,@"x") at:NSDate.date error:&error] && [[NSString stringWithContentsOfFile:bad encoding:NSUTF8StringEncoding error:nil] isEqual:@"not JSON"],@"corrupt history stays untouched");
         NSString *nested = [root stringByAppendingPathComponent:@"invalid-structure.json"]; [@"{\"version\":1,\"accounts\":{\"a\":{\"days\":[]}}}" writeToFile:nested atomically:YES encoding:NSUTF8StringEncoding error:nil];
         UsageHistory *invalid = [[UsageHistory alloc] initWithPath:nested]; Check(![invalid recordUsage:Usage(1,10,@"a") at:NSDate.date error:&error] && [invalid rowsForAccount:@"a"].count == 0,@"invalid nested history structure is rejected safely");
+        for (NSDictionary *field in @[@{@"sessionQuotaSamples":@[]},@{@"quotaBaselines":@{@"2026-10-13":@{}}},
+                                       @{@"recentQuotaSamples":@{}},@{@"hourlySamples":@{@"1":NSNull.null}},@{@"legacyResetEvents":@[]}]) {
+            NSMutableDictionary *damaged = [field mutableCopy]; damaged[@"days"] = @{};
+            NSData *original = [NSJSONSerialization dataWithJSONObject:@{@"version":@1,@"accounts":@{@"a":damaged}} options:0 error:nil];
+            [original writeToFile:nested atomically:YES];
+            UsageHistory *blocked = [[UsageHistory alloc] initWithPath:nested];
+            Check(!blocked.data[@"accounts"][@"a"] &&
+                  ![blocked recordUsage:Usage(1,10,@"a") at:NSDate.date error:&error] &&
+                  ![blocked observeUsage:Usage(1,10,@"a") at:NSDate.date error:&error] &&
+                  [original isEqual:[NSData dataWithContentsOfFile:nested]],
+                  [NSString stringWithFormat:@"invalid %@ blocks both history writes",field.allKeys.firstObject]);
+        }
         NSString *block = [root stringByAppendingPathComponent:@"blocked"]; [@"file" writeToFile:block atomically:YES encoding:NSUTF8StringEncoding error:nil]; UsageHistory *failed = [[UsageHistory alloc] initWithPath:[block stringByAppendingPathComponent:@"history.json"]];
         Check(![failed recordUsage:Usage(1,10,@"x") at:NSDate.date error:&error] && [failed rowsForAccount:@"x"].count == 0,@"failed atomic write does not advance in-memory baseline");
         Check(![failed observeUsage:Usage(1,10,@"x") at:NSDate.date error:&error] && !failed.data[@"accounts"][@"x"],@"failed reset-observation write leaves memory unchanged");
@@ -539,7 +565,12 @@ int main(int argc, const char *argv[]) {
         NSMutableSet *badgeStyles=[NSMutableSet set];
         for(NSString *theme in ThemeKeys()) { app.theme=theme; [app applyTheme]; [app updateUI]; [badgeStyles addObject:app.statusItem.button.image.TIFFRepresentation]; }
         Check(badgeStyles.count==3,@"switching the card theme also changes the rendered status badge");
-        NSDictionary *savedUsage=app.usage; app.usage=nil; app.readError=@"fixture"; [app updateUI];
+        NSDictionary *savedUsage=app.usage;
+        app.usage=Usage(90,NSDate.date.timeIntervalSince1970-1,@"a"); [app updateUI];
+        Check([app.statusItem.button.toolTip containsString:@"上次剩余 10%"] && [app.titleLabel.stringValue containsString:@"上次剩余"] &&
+              [app.resetLabel.stringValue isEqual:@"重置待确认"] && [app.usedLabel.stringValue containsString:@"暂无法估算"],
+              @"expired quota stays visible without a current estimate until the next refresh");
+        app.usage=nil; app.readError=@"fixture"; [app updateUI];
         Check([app.statusItem.button.toolTip containsString:@"额度尚未读取"] && ![app.statusItem.button.toolTip containsString:@"0%"],@"missing status quota stays unknown instead of becoming zero");
         app.usage=savedUsage; app.readError=nil; app.theme=@"storm"; [app applyTheme]; [app updateUI];
         app.refreshing=YES; Check(![[app cardMenu] itemWithTitle:@"立即刷新"].enabled,@"refresh menu item is disabled during an active request"); app.refreshing=NO;
@@ -573,6 +604,7 @@ int main(int argc, const char *argv[]) {
         while (app.refreshing && deadline.timeIntervalSinceNow > 0) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
         Check([app.history.data[@"accounts"][fixtureKey][@"lastSample"][@"at"] doubleValue] == savedAt.timeIntervalSince1970,@"manual or five-minute refresh does not write another hourly sample");
         [app windowShouldClose:app.window]; Check(!app.stopping,@"closing window leaves daily recorder running");
+        [NSApp addObserver:app forKeyPath:@"currentSystemPresentationOptions" options:0 context:NULL];
         [app applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:NSApp]]; Check(app.stopping,@"quit stops timers and future refreshes");
         NSString *resources = [[[NSString stringWithUTF8String:__FILE__] stringByDeletingLastPathComponent].stringByDeletingLastPathComponent stringByAppendingPathComponent:@"Resources"];
         NSDictionary *reportProfile = @{@"days":@{},@"activity":@{@"threads":@[@{@"title":@"</script><script>alert(1)</script> __CW_UI_JS__"}]}};
@@ -610,10 +642,11 @@ int main(int argc, const char *argv[]) {
         [cases addObject:@{@"profile":late,@"quota":q,@"now":@(now.timeIntervalSince1970)}];
         NSMutableDictionary *missingBaseline = [NSJSONSerialization JSONObjectWithData:[NSJSONSerialization dataWithJSONObject:dailyProfile options:0 error:nil] options:NSJSONReadingMutableContainers error:nil];
         for (NSString *key in [missingBaseline[@"hourlySamples"] allKeys]) if ([missingBaseline[@"hourlySamples"][key][@"at"] doubleValue]==midnight.timeIntervalSince1970) [missingBaseline[@"hourlySamples"] removeObjectForKey:key];
+        [missingBaseline[@"days"][@"2026-10-13"] removeObjectsForKeys:@[@"firstAt",@"firstUsedPercent",@"firstReset"]];
         [missingBaseline[@"quotaBaselines"] removeObjectForKey:@"2026-10-13"];
         NSIndexSet *midnightRows=[missingBaseline[@"recentQuotaSamples"] indexesOfObjectsPassingTest:^BOOL(NSDictionary *row, NSUInteger idx, BOOL *stop) { return [row[@"at"] doubleValue]==midnight.timeIntervalSince1970; }];
         [missingBaseline[@"recentQuotaSamples"] removeObjectsAtIndexes:midnightRows];
-        Check([CWDailyQuotaStatus(missingBaseline,q,now)[@"kind"] isEqual:@"partial"],@"missing midnight readings cannot be replaced by a legacy daily summary");
+        Check([CWDailyQuotaStatus(missingBaseline,q,now)[@"kind"] isEqual:@"partial"],@"missing midnight readings across all sources keep daily usage partial");
         [cases addObject:@{@"profile":missingBaseline,@"quota":q,@"now":@(now.timeIntervalSince1970)}];
         NSMutableDictionary *resetQuota = [q mutableCopy]; resetQuota[@"at"] = @(Date(@"2026-10-13 16:00:00").timeIntervalSince1970); resetQuota[@"reset"] = @(Date(@"2026-10-20 13:33:25").timeIntervalSince1970);
         NSDictionary *resetStatus = CWDailyQuotaStatus(nil,resetQuota,Date(@"2026-10-13 16:00:00"));
@@ -634,11 +667,15 @@ int main(int argc, const char *argv[]) {
         NSDate *gameNow = Date(@"2026-10-13 12:00:00"); double gameAt = gameNow.timeIntervalSince1970;
         NSDictionary *gameQuota = @{@"at":@(gameAt),@"used":@40,@"duration":@10080,@"reset":@(gameAt+5*86400),@"limitId":@"codex"};
         NSDictionary *gain = CWQuotaGameStatus(@{},gameQuota,gameNow);
-        Check([gain[@"netPoints"] isEqual:@11] && [gain[@"delayDays"] isEqual:@2] && [gain[@"dailyLevel"] isEqual:@"unknown"],@"reset game subtracts postponement budget without inventing daily use");
+        NSDictionary *ending = @{@"at":@(gameAt),@"used":@85,@"duration":@10080,@"reset":@(gameAt+60),@"limitId":@"codex"};
+        Check([CWQuotaGameStatus(nil,ending,[gameNow dateByAddingTimeInterval:59])[@"netPoints"] isKindOfClass:NSNumber.class] &&
+              CWQuotaGameStatus(nil,ending,[gameNow dateByAddingTimeInterval:60])[@"netPoints"] == NSNull.null,
+              @"reset estimate expires at the scheduled boundary");
+        Check(fabs([gain[@"netPoints"] doubleValue]-(40-200.0/7))<1e-9 && [gain[@"delayDays"] isEqual:@2] && [gain[@"dailyLevel"] isEqual:@"unknown"],@"reset game subtracts postponement budget without inventing daily use");
         NSMutableDictionary *lossQuota = [gameQuota mutableCopy]; lossQuota[@"used"] = @18; lossQuota[@"reset"] = @(gameAt+2*86400);
         NSDictionary *completeGame = @{@"days":@{@"2026-10-13":@{@"date":@"2026-10-13",@"firstAt":@(Date(@"2026-10-13 00:00:00").timeIntervalSince1970),@"firstUsedPercent":@0,@"firstReset":lossQuota[@"reset"],@"lastAt":@(gameAt),@"lastUsedPercent":@18,@"longDurationMins":@10080,@"limitId":@"codex"}}};
         NSDictionary *loss = CWQuotaGameStatus(completeGame,lossQuota,gameNow);
-        Check([loss[@"dailyLevel"] isEqual:@"above"] && [loss[@"netPoints"] isEqual:@(-54.5)],@"one high-use day does not imply positive early-reset gain for the whole cycle");
+        Check([loss[@"dailyLevel"] isEqual:@"above"] && fabs([loss[@"netPoints"] doubleValue]-(18-500.0/7))<1e-9,@"one high-use day does not imply positive early-reset gain for the whole cycle");
         NSMutableDictionary *fragmentQuota = [gameQuota mutableCopy]; fragmentQuota[@"used"] = @5; fragmentQuota[@"reset"] = @(gameAt+604800-7200);
         NSDictionary *fragmentGame = CWQuotaGameStatus(@{},fragmentQuota,gameNow);
         Check([fragmentGame[@"dailyLevel"] isEqual:@"fragment_below"] && [fragmentGame[@"dailyText"] containsString:@"全天未知"],@"low post-reset fragment is never labelled a low full day");

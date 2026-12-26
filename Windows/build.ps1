@@ -27,12 +27,6 @@ foreach ($Theme in @("storm", "archive", "letter")) {
     }
 }
 
-if (Test-Path -LiteralPath "dist") {
-    Remove-Item -LiteralPath "dist" -Recurse -Force
-}
-if (Test-Path -LiteralPath "build") {
-    Remove-Item -LiteralPath "build" -Recurse -Force
-}
 if (-not (Test-Path -LiteralPath ".build")) {
     New-Item -ItemType Directory -Path ".build" | Out-Null
 }
@@ -58,10 +52,14 @@ python -m PyInstaller `
     --version-file $VersionPath `
     --specpath ".build" `
     --workpath ".build/pyinstaller" `
+    --distpath ".build/dist" `
     --clean `
     $SourcePath
 if ($LASTEXITCODE -ne 0) {
     throw "CodexWeekly packaging failed."
 }
 
+# Only replace this executable after a successful build. Leave other deliveries intact.
+New-Item -ItemType Directory -Path "dist" -Force | Out-Null
+Move-Item -LiteralPath ".build/dist/$Name.exe" -Destination "dist/$Name.exe" -Force
 Write-Host "Built: dist/$Name.exe"

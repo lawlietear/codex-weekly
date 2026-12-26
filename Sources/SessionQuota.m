@@ -2,7 +2,6 @@
 #import "Usage.h"
 #include <stdio.h>
 #include <string.h>
-#include <math.h>
 
 NSArray<NSDictionary *> *CWReadSessionQuota(NSString *accountKey) {
     if (!accountKey.length) return @[];
@@ -47,9 +46,9 @@ NSArray<NSDictionary *> *CWReadSessionQuota(NSString *accountKey) {
                     for (NSString *name in @[@"primary",@"secondary"]) {
                         NSDictionary *w=limits[name];
                         if (![w isKindOfClass:NSDictionary.class] || ![w[@"window_minutes"] isEqual:@10080] ||
-                            ![w[@"used_percent"] isKindOfClass:NSNumber.class] || ![w[@"resets_at"] isKindOfClass:NSNumber.class]) continue;
+                            !CWNumber(w[@"used_percent"]) || !CWNumber(w[@"resets_at"])) continue;
                         double used=[w[@"used_percent"] doubleValue],reset=[w[@"resets_at"] doubleValue];
-                        if (!isfinite(used) || used<0 || used>100 || !isfinite(reset)) continue;
+                        if (used<0 || used>100) continue;
                         [rows addObject:@{@"at":@(at.timeIntervalSince1970),@"date":CWDateKey(at),@"used":@(used),@"reset":@(reset),@"duration":@10080,@"limitId":limits[@"limit_id"],@"source":@"session"}];
                     }
                 }

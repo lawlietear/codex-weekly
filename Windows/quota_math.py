@@ -29,7 +29,9 @@ def math_data(profile, quota=None, timestamp=None):
 def quota_readings(data):
     evidence = []
     for row in data.get("days", []):
-        evidence.append(dict(at=row.get("firstAt"),used=row.get("firstUsedPercent"),reset=row.get("firstReset"),duration=row.get("longDurationMins"),limitId=row.get("limitId"),source="daily"))
+        # A mixed day's final meter cannot identify its first reading.
+        if not row.get("quotaChanged"):
+            evidence.append(dict(at=row.get("firstAt"),used=row.get("firstUsedPercent"),reset=row.get("firstReset"),duration=row.get("longDurationMins"),limitId=row.get("limitId"),source="daily"))
         reset = row.get("lastReset") if number(row.get("lastReset")) else row.get("firstReset") if not any(row.get(k) for k in ("resetObserved","discontinuity","quotaChanged")) else None
         evidence.append(dict(at=row.get("lastAt"),used=row.get("lastUsedPercent"),reset=reset,duration=row.get("longDurationMins"),limitId=row.get("limitId"),source="daily"))
     for e in data.get("resetEvents", []) + data.get("legacyResetEvents", []):
@@ -214,7 +216,7 @@ def quota_game_status(data, quota, timestamp):
     if number(quota.get("reset")):
         next_reset = quota["at"]+WEEK
         delay = (next_reset-quota["reset"])/86400
-        if quota["reset"]>quota["at"] and 0<=delay<=7:
+        if quota["reset"]>timestamp and 0<=delay<=7:
             cost=delay*DAILY_REFERENCE
             net=quota["used"]-cost
             game.update(delayDays=delay,restoredPoints=quota["used"],costPoints=cost,netPoints=net,originalResetAt=quota["reset"],hypotheticalResetAt=next_reset,

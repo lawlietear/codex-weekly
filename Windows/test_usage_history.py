@@ -365,6 +365,32 @@ class HistoryTests(unittest.TestCase):
                 broken.record_usage(usage(),self.start)
             self.assertEqual(contents,self.history.path.read_text())
 
+    def test_invalid_quota_history_blocks_both_write_paths(self):
+        for fields in ({"sessionQuotaSamples": []}, {"recentQuotaSamples": {}},
+                       {"quotaBaselines": {"2026-10-13": {}}}, {"hourlySamples": {"1": None}},
+                       {"legacyResetEvents": []}, {"lastSample": None}, {"activity": None}):
+            with self.subTest(fields=fields):
+                contents = json.dumps({"version": 1, "accounts": {"a": {"days": {}, **fields}}})
+                self.history.path.write_text(contents)
+                broken = UsageHistory(self.history.path)
+                self.assertIsNotNone(broken.load_error)
+                for write in (broken.record_usage, broken.observe_usage):
+                    with self.assertRaises(ValueError):
+                        write(usage(), self.start)
+                    self.assertEqual(contents, self.history.path.read_text())
+
+    def test_reset_estimate_expires_at_the_scheduled_boundary(self):
+        q = dict(at=self.start, used=85, duration=10080, reset=self.start+60, limitId="codex")
+        self.assertIsNotNone(quota_game_status(None, q, self.start+59)["netPoints"])
+        self.assertIsNone(quota_game_status(None, q, self.start+60)["netPoints"])
+
+    def test_disappearing_short_window_only_clears_the_latest_summary(self):
+        self.history.record_usage(dict(usage(), shortTermUsedPercent=12), self.start)
+        self.history.record_usage(usage(), self.start+3600)
+        profile = self.history.profile("a")
+        self.assertNotIn("shortUsedPercent", profile["days"]["2026-10-13"])
+        self.assertEqual(12, profile["hourlySamples"][str(int(self.start//3600))]["shortUsedPercent"])
+
     def test_atomic_failure_does_not_advance_hourly_baseline(self):
         self.history.record_usage(usage(),self.start)
         before = self.history.path.read_bytes()
@@ -483,6 +509,12 @@ class HistoryTests(unittest.TestCase):
             display.update()
             display._apply_latest_state()
             self.assertIsNone(rendered[-1]["remaining"])
+            display.update(usage=usage(20, self.start+60), last_refresh=self.start)
+            with patch.object(time, "time", return_value=self.start+61):
+                display._apply_latest_state()
+            self.assertTrue(rendered[-1]["cached"])
+            self.assertEqual("重置待确认", rendered[-1]["countdown"])
+            self.assertEqual("暂无法估算", rendered[-1]["benefit"])
             display.update(usage=usage(20),error="offline")
             display._apply_latest_state()
 

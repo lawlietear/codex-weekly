@@ -365,14 +365,14 @@ def _json_rpc_error(message):
 
 
 def _normalise_window(window):
-    if not isinstance(window, dict) or not number(window.get("usedPercent")) or not number(window.get("windowDurationMins")) or window["windowDurationMins"] <= 0:
+    if not isinstance(window, dict) or not number(window.get("usedPercent")) or not number(window.get("windowDurationMins")) or window["windowDurationMins"] < 1:
         return None
     resets_at = window.get("resetsAt")
     duration = window.get("windowDurationMins")
     return {
         "usedPercent": max(0, min(100, window["usedPercent"])),
         "resetsAt": float(resets_at) if number(resets_at) else None,
-        "windowDurationMins": int(duration) if isinstance(duration, (int, float)) else 0,
+        "windowDurationMins": int(duration),
     }
 
 
@@ -382,12 +382,16 @@ def _parse_limits(result):
     snapshot = None
     limit_id = "codex"
     if isinstance(buckets, dict):
-        snapshot = buckets.get("codex")
-        if not isinstance(snapshot, dict):
-            keys = sorted(key for key, value in buckets.items() if isinstance(value, dict))
-            if keys:
-                limit_id = max(keys, key=lambda key: _longest_window_duration(buckets[key]))
-                snapshot = buckets[limit_id]
+        longest = 0
+        for key in sorted(buckets):
+            candidate = buckets[key]
+            if not isinstance(candidate, dict):
+                continue
+            duration = _longest_window_duration(candidate)
+            if duration and (key == "codex" or duration > longest):
+                snapshot, limit_id, longest = candidate, key, duration
+                if key == "codex":
+                    break
     if not isinstance(snapshot, dict):
         snapshot = result.get("rateLimits") if isinstance(result, dict) else None
         if isinstance(snapshot, dict) and isinstance(snapshot.get("limitId"), str):
@@ -420,8 +424,8 @@ def _parse_limits(result):
 def _longest_window_duration(snapshot):
     durations = []
     for name in ("primary", "secondary"):
-        window = snapshot.get(name)
-        if isinstance(window, dict) and isinstance(window.get("windowDurationMins"), (int, float)):
+        window = _normalise_window(snapshot.get(name))
+        if window:
             durations.append(window["windowDurationMins"])
     return max(durations, default=0)
 
@@ -453,7 +457,9 @@ def _format_reset_details(resets_at, now=None):
     total_minutes = remaining_seconds // 60
     days, remaining_minutes = divmod(total_minutes, 24 * 60)
     hours, minutes = divmod(remaining_minutes, 60)
-    if total_minutes == 0:
+    if resets_at <= now:
+        primary = "重置待确认"
+    elif total_minutes == 0:
         primary = "即将重置"
     elif days:
         minute_text = "{}分".format(minutes) if minutes else ""
@@ -471,9 +477,9 @@ def _format_reset_details(resets_at, now=None):
     return primary, exact
 
 
-def _format_short_reset_details(resets_at, now=None):
+def _format_short_reset_details(resets_at, now=None, duration=300):
     if not resets_at:
-        return "5小时恢复时间未知"
+        return f"{duration/60:g}小时恢复时间未知"
     primary, exact = _format_reset_details(resets_at, now=now)
     return "{} · {}".format(primary.replace("重置", "恢复"), exact)
 
@@ -528,18 +534,28 @@ def _format_relative_time(timestamp, now=None):
     return datetime.fromtimestamp(timestamp).strftime("%m月%d日 %H:%M")
 
 
+def _quota_label(usage):
+    minutes = usage.get("windowDurationMins", 10080)
+    return "本周" if minutes == 10080 else f"{minutes/60:g}小时"
+
+
+def _reset_due(usage):
+    reset = usage.get("resetsAt")
+    return number(reset) and 0 < reset <= time.time()
+
+
 def _format_status(usage, error=None, refreshing=False):
     if not usage:
         if refreshing:
             return "Codex -- · 正在读取…"
         return "Codex -- · {}".format(error or "等待刷新")
-    weekly = _remaining_percent(usage["usedPercent"])
+    remaining = _remaining_percent(usage["usedPercent"])
     short_used = usage.get("shortTermUsedPercent")
     short_text = ""
     if short_used is not None:
-        short_text = " · 5小时 {}%".format(_remaining_percent(short_used))
-    suffix = " · 更新失败，显示上次数据" if error else ""
-    return "Codex 本周 {}%{}{}".format(weekly, short_text, suffix)
+        short_text = " · {:g}小时 {}%".format(usage.get("shortTermWindowDurationMins", 300)/60, _remaining_percent(short_used))
+    suffix = " · 更新失败，显示上次数据" if error else " · 重置待确认" if _reset_due(usage) else ""
+    return "Codex {} {}%{}{}".format(_quota_label(usage), remaining, short_text, suffix)
 
 
 def _format_details(usage, error=None, last_refresh=None):
@@ -930,13 +946,15 @@ class DisplayWindow:
             if number(usage.get("resetsAt")):
                 reset_date = "下次重置 " + datetime.fromtimestamp(usage["resetsAt"]).strftime("%m-%d %H:%M")
             if usage.get("shortTermUsedPercent") is not None:
-                short = ("{} 小时额度剩余 {}%".format(usage.get("shortTermWindowDurationMins",300)/60,
-                         _remaining_percent(usage["shortTermUsedPercent"])), _format_short_reset_details(usage.get("shortTermResetsAt")))
+                minutes = usage["shortTermWindowDurationMins"]
+                short = ("{:g} 小时额度剩余 {}%".format(minutes/60, _remaining_percent(usage["shortTermUsedPercent"])),
+                         _format_short_reset_details(usage.get("shortTermResetsAt"), duration=minutes))
+        stale = bool(error or (usage and _reset_due(usage)))
         when = datetime.fromtimestamp(refresh).strftime("%H:%M") if number(refresh) else ""
-        status = "{} {}".format("刷新中" if refreshing else "已过期" if error else "更新于" if refresh else "等待读取", when).strip()
+        status = "{} {}".format("刷新中" if refreshing else "已过期" if stale else "更新于" if refresh else "等待读取", when).strip()
         warning = "额度读取失败 · 已保留上次数据" if error and usage else "额度读取失败" if error else "部分数据未更新" if notice else None
         return render_card(analysis_resources(), self.theme, remaining=remaining, benefit=benefit, loss=loss,
-                            cached=bool(error), reset_date=reset_date, countdown=countdown, status=status,
+                            cached=stale, reset_date=reset_date, countdown=countdown, status=status,
                             short_lines=short, warning=warning, width=round(360*self.scale),
                             weekly=not usage or usage.get("windowDurationMins")==10080)
 
@@ -1333,16 +1351,16 @@ class CodexWeeklyWindows:
         self._update_display()
 
     def _maybe_notify(self, usage):
-        if not self.settings.get("notificationsEnabled") or not self.icon:
+        if not self.settings.get("notificationsEnabled") or not self.icon or _reset_due(usage):
             return
-        remaining = _remaining_percent(usage["usedPercent"])
+        remaining = 100 - usage["usedPercent"]
         threshold = 10 if remaining <= 10 else 20 if remaining <= 20 else None
-        key = (usage.get("resetsAt"), threshold)
+        key = (usage.get("accountKey"), usage.get("limitId"), usage.get("windowDurationMins"), usage.get("resetsAt"), threshold)
         if threshold is None or key in self.notified:
             return
-        self.notified.add(key)
         try:
-            self.icon.notify("本周额度仅剩 {}%".format(remaining), "CodexWeekly 额度提醒")
+            self.icon.notify("{}额度仅剩 {:.0f}%".format(_quota_label(usage), remaining), "CodexWeekly 额度提醒")
+            self.notified.add(key)
         except Exception:
             pass
 

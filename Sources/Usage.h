@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 
+BOOL CWNumber(id value);
 NSDictionary *CWParseLimits(NSDictionary *result, NSError **error);
 NSString *CWResetText(id timestamp, NSDate *now);
 NSString *CWDateKey(NSDate *date);

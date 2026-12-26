@@ -7,7 +7,9 @@
 static NSError *CWError(NSString *message) {
     return [NSError errorWithDomain:@"CodexWeekly" code:1 userInfo:@{NSLocalizedDescriptionKey:message}];
 }
-static BOOL CWNumber(id value) { return [value isKindOfClass:NSNumber.class] && isfinite([value doubleValue]); }
+BOOL CWNumber(id value) {
+    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID() && isfinite([value doubleValue]);
+}
 static NSDictionary *CWWindow(id value) {
     if (![value isKindOfClass:NSDictionary.class] || !CWNumber(value[@"usedPercent"]) || !CWNumber(value[@"windowDurationMins"]) || [value[@"windowDurationMins"] integerValue] <= 0) return nil;
     return @{@"usedPercent":@(MAX(0, MIN(100, [value[@"usedPercent"] doubleValue]))),
@@ -18,6 +20,7 @@ NSDictionary *CWParseLimits(NSDictionary *result, NSError **error) {
     if (![result isKindOfClass:NSDictionary.class]) { if (error) *error = CWError(@"账户没有返回额度"); return nil; }
     NSDictionary *buckets = [result[@"rateLimitsByLimitId"] isKindOfClass:NSDictionary.class] ? result[@"rateLimitsByLimitId"] : nil;
     NSDictionary *snapshot = [buckets[@"codex"] isKindOfClass:NSDictionary.class] ? buckets[@"codex"] : nil;
+    if (!CWWindow(snapshot[@"primary"]) && !CWWindow(snapshot[@"secondary"])) snapshot = nil;
     NSString *limitID = snapshot ? @"codex" : nil;
     if (!snapshot) {
         NSInteger longest = 0;
@@ -44,10 +47,11 @@ NSString *CWDateKey(NSDate *date) {
     return [f stringFromDate:date];
 }
 NSString *CWResetText(id timestamp, NSDate *now) {
-    if (!CWNumber(timestamp)) return @"重置时间未知";
+    if (!CWNumber(timestamp) || [timestamp doubleValue] <= 0) return @"重置时间未知";
     NSInteger minutes = MAX(0, (NSInteger)floor(([timestamp doubleValue] - now.timeIntervalSince1970) / 60));
     NSDateFormatter *f = [NSDateFormatter new]; f.dateFormat = @"MM-dd HH:mm";
     NSString *duration;
+    if ([timestamp doubleValue] <= now.timeIntervalSince1970) return [@"重置待确认 · " stringByAppendingString:[f stringFromDate:[NSDate dateWithTimeIntervalSince1970:[timestamp doubleValue]]]];
     if (minutes >= 1440) duration = [NSString stringWithFormat:@"%ld天%ld小时%ld分", minutes/1440, minutes%1440/60, minutes%60];
     else if (minutes >= 60) duration = [NSString stringWithFormat:@"%ld小时%ld分", minutes/60, minutes%60];
     else duration = [NSString stringWithFormat:@"%ld分", minutes];
@@ -235,7 +239,10 @@ static id CWQuotaCalculation(NSString *name, NSArray *arguments) {
     dispatch_once(&once, ^{
         lock=[NSObject new]; context=[JSContext new];
         NSString *path=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"analysis-data.js"];
+#ifndef CW_BUNDLED_APP
+        // Standalone tests and command-line probes run outside the app bundle.
         if (![NSFileManager.defaultManager fileExistsAtPath:path]) path=[[@(__FILE__).stringByDeletingLastPathComponent stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Resources/analysis-data.js"];
+#endif
         NSString *source=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
         if (source) [context evaluateScript:[source stringByAppendingString:@"\nthis.CWQuotaMath=CWAnalysis;"]];
     });
@@ -263,7 +270,7 @@ static NSMutableDictionary *CWHistoryTransaction(NSDictionary *storage, NSString
     }
     return next;
 }
-static void CWObserveQuota(NSMutableDictionary *profile, NSDictionary *usage, NSDate *date) {
+static BOOL CWObserveQuota(NSMutableDictionary *profile, NSDictionary *usage, NSDate *date, NSError **error) {
     NSDictionary *w=usage[@"long"];
     NSDictionary *q=@{@"at":@(date.timeIntervalSince1970),@"date":CWDateKey(date),@"used":w[@"usedPercent"],@"reset":w[@"resetsAt"],@"duration":w[@"windowDurationMins"],@"limitId":usage[@"limitId"],@"source":@"refresh"};
     if (![profile[@"quotaMathVersion"] isEqual:@2]) {
@@ -291,10 +298,13 @@ static void CWObserveQuota(NSMutableDictionary *profile, NSDictionary *usage, NS
     }
     profile[@"quotaObservation"]=q;
     NSArray *events=CWQuotaCalculation(@"resetHistory",@[CWQuotaData(profile,q,date)]);
-    if ([events isKindOfClass:NSArray.class]) {
-        NSMutableDictionary *saved=[NSMutableDictionary dictionary]; for (NSDictionary *event in events) saved[event[@"id"]]=event;
-        profile[@"resetEvents"]=saved;
+    if (![events isKindOfClass:NSArray.class]) {
+        if (error) *error = CWError(@"重置账本计算失败，请检查应用资源。已保留原历史");
+        return NO;
     }
+    NSMutableDictionary *saved=[NSMutableDictionary dictionary]; for (NSDictionary *event in events) saved[event[@"id"]]=event;
+    profile[@"resetEvents"]=saved;
+    return YES;
 }
 
 static BOOL CWValidHistory(id data) {
@@ -302,10 +312,17 @@ static BOOL CWValidHistory(id data) {
     for (id profile in [data[@"accounts"] allValues]) {
         if (![profile isKindOfClass:NSDictionary.class] || ![profile[@"days"] isKindOfClass:NSDictionary.class]) return NO;
         if (profile[@"tokenSummary"] && ![profile[@"tokenSummary"] isKindOfClass:NSDictionary.class]) return NO;
-        if (profile[@"hourlySamples"] && ![profile[@"hourlySamples"] isKindOfClass:NSDictionary.class]) return NO;
+        for (NSString *field in @[@"hourlySamples",@"sessionQuotaSamples",@"quotaBaselines",@"resetEvents",@"legacyResetEvents"]) {
+            NSDictionary *rows = profile[field];
+            if (rows && ![rows isKindOfClass:NSDictionary.class]) return NO;
+            for (id row in rows.objectEnumerator) {
+                if (![row isKindOfClass:NSDictionary.class]) return NO;
+                if ([field isEqual:@"quotaBaselines"] && !CWNumber(row[@"at"])) return NO;
+            }
+        }
+        if (profile[@"recentQuotaSamples"] && ![profile[@"recentQuotaSamples"] isKindOfClass:NSArray.class]) return NO;
+        for (id row in profile[@"recentQuotaSamples"]) if (![row isKindOfClass:NSDictionary.class]) return NO;
         if (profile[@"quotaObservation"] && ![profile[@"quotaObservation"] isKindOfClass:NSDictionary.class]) return NO;
-        if (profile[@"resetEvents"] && ![profile[@"resetEvents"] isKindOfClass:NSDictionary.class]) return NO;
-        for (id event in [profile[@"resetEvents"] allValues]) if (![event isKindOfClass:NSDictionary.class]) return NO;
         if (profile[@"activityDays"] && ![profile[@"activityDays"] isKindOfClass:NSDictionary.class]) return NO;
         for (id rows in [profile[@"activityDays"] allValues]) {
             if (![rows isKindOfClass:NSDictionary.class]) return NO;
@@ -319,7 +336,8 @@ static BOOL CWValidHistory(id data) {
         for (NSString *day in profile[@"days"]) {
             id row = profile[@"days"][day];
             if (![row isKindOfClass:NSDictionary.class] || ![row[@"date"] isEqual:day]) return NO;
-            for (NSString *field in @[@"samples",@"observedQuotaPoints",@"tokens",@"firstAt",@"lastAt",@"lastUsedPercent",@"longDurationMins",@"quotaChanged",@"gapObserved",@"resetObserved"]) if (row[field] && !CWNumber(row[field])) return NO;
+            for (NSString *field in @[@"samples",@"observedQuotaPoints",@"tokens",@"firstAt",@"lastAt",@"lastUsedPercent",@"longDurationMins"]) if (row[field] && !CWNumber(row[field])) return NO;
+            for (NSString *flag in @[@"quotaChanged",@"gapObserved",@"resetObserved"]) if (row[flag] && ![row[flag] isKindOfClass:NSNumber.class]) return NO;
         }
     } return YES;
 }
@@ -380,7 +398,7 @@ NSDictionary *CWQuotaGameStatus(NSDictionary *profile, NSDictionary *quota, NSDa
     NSString *key = usage[@"accountKey"]; if (!key) { if (error) *error = CWError(usage[@"historyError"] ?: @"无法识别账户，未保存历史"); return NO; }
     NSMutableDictionary *next = CWHistoryTransaction(self.storage,key,YES);
     NSMutableDictionary *profile = next[@"accounts"][key];
-    CWObserveQuota(profile,usage,date);
+    if (!CWObserveQuota(profile,usage,date,error)) return NO;
     NSMutableDictionary *days = profile[@"days"];
     NSString *day = CWDateKey(date); NSDictionary *window = usage[@"long"]; double used = [window[@"usedPercent"] doubleValue];
     NSMutableDictionary *row = days[day];
@@ -391,6 +409,7 @@ NSDictionary *CWQuotaGameStatus(NSDictionary *profile, NSDictionary *quota, NSDa
     row[@"longDurationMins"] = window[@"windowDurationMins"]; row[@"limitId"] = usage[@"limitId"];
     row[@"samples"] = @([row[@"samples"] integerValue] + 1);
     if (usage[@"short"]) row[@"shortUsedPercent"] = usage[@"short"][@"usedPercent"];
+    else [row removeObjectForKey:@"shortUsedPercent"];
     profile[@"lastSample"] = @{@"date":day,@"at":@(date.timeIntervalSince1970),@"used":@(used),@"reset":window[@"resetsAt"],@"duration":window[@"windowDurationMins"],@"limitId":usage[@"limitId"]};
     NSMutableDictionary *hourly = profile[@"hourlySamples"];
     NSString *hour = [NSString stringWithFormat:@"%.0f",floor(date.timeIntervalSince1970/3600)];
@@ -399,11 +418,16 @@ NSDictionary *CWQuotaGameStatus(NSDictionary *profile, NSDictionary *quota, NSDa
     hourly[hour] = sample;
     NSDictionary *mathData=@{@"hourlySamples":hourly.allValues};
     NSDictionary *growths=CWQuotaCalculation(@"samplingGrowthByDay",@[mathData,days.allKeys]);
+    if (![growths isKindOfClass:NSDictionary.class]) {
+        if (error) *error = CWError(@"采样增长计算失败，已保留原历史");
+        return NO;
+    }
     for (NSMutableDictionary *savedDay in days.allValues) if (savedDay[@"samples"]) {
         NSDictionary *growth=growths[savedDay[@"date"]];
-        if ([growth[@"points"] isKindOfClass:NSNumber.class]) savedDay[@"observedQuotaPoints"]=growth[@"points"];
+        BOOL changed = [savedDay[@"quotaChanged"] boolValue] || [growth[@"incompatible"] boolValue];
+        if (!changed && [growth[@"points"] isKindOfClass:NSNumber.class]) savedDay[@"observedQuotaPoints"]=growth[@"points"];
         else [savedDay removeObjectForKey:@"observedQuotaPoints"];
-        savedDay[@"quotaChanged"]=growth[@"incompatible"] ?: @NO;
+        savedDay[@"quotaChanged"]=@(changed);
     }
 
     CWRetainActivity(profile,usage[@"activity"] ?: @{},date);
@@ -437,7 +461,7 @@ NSDictionary *CWQuotaGameStatus(NSDictionary *profile, NSDictionary *quota, NSDa
     NSString *key=usage[@"accountKey"]; if (!key) { if(error) *error=CWError(@"无法识别账户，未保存重置观察"); return NO; }
     NSMutableDictionary *next=CWHistoryTransaction(self.storage,key,NO);
     NSMutableDictionary *profile=next[@"accounts"][key];
-    CWObserveQuota(profile,usage,date);
+    if (!CWObserveQuota(profile,usage,date,error)) return NO;
     if (![NSFileManager.defaultManager createDirectoryAtPath:self.path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:error]) return NO;
     NSData *bytes=[NSJSONSerialization dataWithJSONObject:next options:0 error:error];
     if (!bytes || ![bytes writeToFile:self.path options:NSDataWritingAtomic error:error]) return NO;

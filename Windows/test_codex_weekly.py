@@ -284,6 +284,34 @@ class CodexWeeklyTests(unittest.TestCase):
         self.assertEqual(2000.0, usage["resetsAt"])
         self.assertEqual(40, usage["shortTermUsedPercent"])
 
+    def test_invalid_buckets_do_not_mask_valid_windows(self):
+        good = {"primary": {"usedPercent": 0, "windowDurationMins": 10080}}
+        bad = {"primary": {"usedPercent": None, "windowDurationMins": 20160}}
+        for result, expected in [
+            ({"rateLimitsByLimitId": {"codex": {}, "extra": bad}, "rateLimits": good}, "codex"),
+            ({"rateLimitsByLimitId": {"bad": bad, "valid": good}}, "valid"),
+            ({"rateLimitsByLimitId": {"codex": bad, "valid": good}}, "valid"),
+        ]:
+            with self.subTest(expected=expected):
+                parsed = codex_weekly._parse_limits(result)
+                self.assertEqual((expected, 0), (parsed["limitId"], parsed["usedPercent"]))
+
+    def test_custom_window_labels_and_per_account_notifications(self):
+        usage = dict(usedPercent=90, windowDurationMins=1440, resetsAt=time.time()+3600,
+                     shortTermUsedPercent=15, shortTermWindowDurationMins=120, accountKey="a")
+        self.assertEqual("Codex 24小时 10% · 2小时 85%", codex_weekly._format_status(usage))
+        with patch.object(codex_weekly, "UsageHistory"), patch.object(codex_weekly, "find_codex_cli"), \
+             patch.object(codex_weekly, "load_settings", return_value={"notificationsEnabled": True}):
+            app = codex_weekly.CodexWeeklyWindows()
+        app.icon = MagicMock()
+        app._maybe_notify(usage)
+        app._maybe_notify(usage)
+        app._maybe_notify(dict(usage, accountKey="b"))
+        self.assertEqual(2, app.icon.notify.call_count)
+        self.assertIn("24小时", app.icon.notify.call_args.args[0])
+        app._maybe_notify(dict(usage, resetsAt=time.time()-1))
+        self.assertEqual(2, app.icon.notify.call_count)
+
     def test_settings_round_trip(self):
         path = r"C:\\Temp\\CodexWeekly\\settings.json"
         settings = {

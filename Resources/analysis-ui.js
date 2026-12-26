@@ -13,7 +13,8 @@
   const growths = A.samplingGrowthByDay(D,D.days.map(row=>row.date));
   D.days = D.days.map(row => {
     const growth=growths[row.date];
-    return {...row,observedQuotaPoints:growth.points,quotaChanged:growth.incompatible};
+    const quotaChanged=!!row.quotaChanged || growth.incompatible;
+    return {...row,observedQuotaPoints:quotaChanged ? null : growth.points,quotaChanged};
   });
   const noteKey = 'CodexWeekly-notes:' + location.pathname;
   let notes = {};

@@ -22,6 +22,10 @@ static void Spark(NSPoint center,CGFloat radius,NSColor *color) {
 }
 static NSString *Number(id n) { if (![n isKindOfClass:NSNumber.class]) return @"—"; NSNumberFormatter *f = [NSNumberFormatter new]; f.numberStyle = NSNumberFormatterDecimalStyle; return [f stringFromNumber:n]; }
 static NSString *LongLabel(NSDictionary *usage) { return [usage[@"long"][@"windowDurationMins"] integerValue] == 10080 ? @"当前剩余（周额度）" : @"当前剩余（长周期）"; }
+static BOOL ResetDue(NSDictionary *window) {
+    id reset = window[@"resetsAt"];
+    return [reset isKindOfClass:NSNumber.class] && [reset doubleValue] > 0 && [reset doubleValue] <= NSDate.date.timeIntervalSince1970;
+}
 static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BOOL stale) {
     BOOL archive=[theme isEqual:@"archive"],letter=[theme isEqual:@"letter"];
     CGFloat width=[value isEqual:@"100%"] ? 70 : 64;
@@ -332,11 +336,11 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
     if(!self.statusItem) return;
     NSDictionary *quota=self.usage[@"long"];
     NSString *value=quota ? [NSString stringWithFormat:@"%.0f%%",100-[quota[@"usedPercent"] doubleValue]] : @"—";
-    BOOL stale=self.readError.length>0;
+    BOOL stale=self.readError.length>0 || ResetDue(quota);
     self.statusItem.button.image=StatusBadgeImage(self.miniMode ? @"storm" : self.theme,value,stale || (quota && 100-[quota[@"usedPercent"] doubleValue]<=20),stale);
     NSString *label=quota ? [NSString stringWithFormat:@"%@剩余 %@",stale ? @"上次" : @"当前",value] : @"额度尚未读取";
     NSString *detail=quota ? CWResetText(quota[@"resetsAt"],NSDate.date) : @"等待读取额度";
-    NSString *state=stale ? @"读取失败 · 已过期，保留上次数据" : self.refreshing ? @"正在刷新" : self.lastRefresh ? [@"更新于 " stringByAppendingString:[NSDateFormatter localizedStringFromDate:self.lastRefresh dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle]] : @"";
+    NSString *state=self.readError.length ? @"读取失败 · 已过期，保留上次数据" : stale ? @"已到重置时间，保留上次数据" : self.refreshing ? @"正在刷新" : self.lastRefresh ? [@"更新于 " stringByAppendingString:[NSDateFormatter localizedStringFromDate:self.lastRefresh dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle]] : @"";
     NSString *description=[NSString stringWithFormat:@"CodexWeekly · %@\n%@\n%@",label,detail,state];
     self.statusItem.button.toolTip=description; [self.statusItem.button setAccessibilityLabel:description];
     NSMenu *menu=[self cardMenu]; NSMenuItem *show=[[NSMenuItem alloc] initWithTitle:@"显示桌面卡片" action:@selector(showWindow) keyEquivalent:@""]; show.target=self;
@@ -432,7 +436,8 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
     NSString *collection=CWCollectionStatus(self.history.data[@"accounts"][usage[@"accountKey"] ?: @""],NSDate.date);
     if (usage) {
         double remaining=100-[window[@"usedPercent"] doubleValue];
-        self.titleLabel.stringValue=self.readError ? [LongLabel(usage) stringByReplacingOccurrencesOfString:@"当前" withString:@"上次"] : LongLabel(usage);
+        BOOL stale = self.readError || ResetDue(window);
+        self.titleLabel.stringValue=stale ? [LongLabel(usage) stringByReplacingOccurrencesOfString:@"当前" withString:@"上次"] : LongLabel(usage);
         self.percentLabel.textColor=[self quotaColor:remaining];
         if (!self.animationTimer) { self.percentLabel.stringValue=[NSString stringWithFormat:@"%.0f%%",remaining]; self.bar.percent=remaining; }
         NSDictionary *quota=@{@"used":window[@"usedPercent"],@"at":@(self.lastRefresh.timeIntervalSince1970),@"reset":window[@"resetsAt"],@"duration":window[@"windowDurationMins"],@"limitId":usage[@"limitId"],@"source":self.readError ? @"cached" : @"refresh"};
@@ -459,7 +464,7 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
         self.shortLabel.stringValue=shortWindow ? [NSString stringWithFormat:@"%g 小时额度剩余 %.0f%%",[shortWindow[@"windowDurationMins"] doubleValue]/60,100-[shortWindow[@"usedPercent"] doubleValue]] : @"";
         self.shortResetLabel.stringValue=shortWindow ? CWResetText(shortWindow[@"resetsAt"],NSDate.date) : @"";
         NSDateFormatter *time=[NSDateFormatter new]; time.dateFormat=@"HH:mm";
-        self.statusLabel.stringValue=[NSString stringWithFormat:@"%@ %@",self.refreshing ? @"刷新中" : self.readError ? @"已过期" : @"更新于",[time stringFromDate:self.lastRefresh]];
+        self.statusLabel.stringValue=[NSString stringWithFormat:@"%@ %@",self.refreshing ? @"刷新中" : stale ? @"已过期" : @"更新于",[time stringFromDate:self.lastRefresh]];
     } else {
         self.usedLabel.stringValue=@"等待读取"; self.usedLabel.font=ChineseFont(13); self.usedLabel.textColor=[self.theme isEqual:@"letter"] ? Ink() : Ivory(); self.shortLabel.hidden=YES; self.shortResetLabel.hidden=YES;
         self.statusLabel.stringValue=self.refreshing ? @"正在读取…" : @"尚无成功读取的数据";
@@ -487,8 +492,9 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
     [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound completionHandler:^(BOOL granted, NSError *error) { dispatch_async(dispatch_get_main_queue(), ^{ [settings setBool:granted forKey:@"lowQuotaAlerts"]; self.settingsError = granted ? nil : @"请在系统设置中允许 CodexWeekly 通知"; [self applyAppearance]; [self updateUI]; if (granted) [self maybeNotify]; }); }];
 }
 - (void)maybeNotify {
-    if (![NSUserDefaults.standardUserDefaults boolForKey:@"lowQuotaAlerts"]) return; double remaining = 100-[self.usage[@"long"][@"usedPercent"] doubleValue]; NSInteger threshold = remaining <= 10 ? 10 : remaining <= 20 ? 20 : 0; if (!threshold) return;
-    NSString *key = [NSString stringWithFormat:@"%@-%@-%ld",self.usage[@"accountKey"],self.usage[@"long"][@"resetsAt"],(long)threshold]; if ([self.notified containsObject:key]) return; [self.notified addObject:key];
+    if (self.readError || ResetDue(self.usage[@"long"]) || ![NSUserDefaults.standardUserDefaults boolForKey:@"lowQuotaAlerts"]) return;
+    double remaining = 100-[self.usage[@"long"][@"usedPercent"] doubleValue]; NSInteger threshold = remaining <= 10 ? 10 : remaining <= 20 ? 20 : 0; if (!threshold) return;
+    NSString *key = [NSString stringWithFormat:@"%@-%@-%@-%@-%ld",self.usage[@"accountKey"],self.usage[@"limitId"],self.usage[@"long"][@"windowDurationMins"],self.usage[@"long"][@"resetsAt"],(long)threshold]; if ([self.notified containsObject:key]) return; [self.notified addObject:key];
     UNMutableNotificationContent *content = [UNMutableNotificationContent new]; content.title = @"CodexWeekly 额度提醒"; content.body = [NSString stringWithFormat:@"%@仅剩 %.0f%%",LongLabel(self.usage),remaining]; content.sound = UNNotificationSound.defaultSound;
     UNUserNotificationCenter.currentNotificationCenter.delegate = self;
     [UNUserNotificationCenter.currentNotificationCenter addNotificationRequest:[UNNotificationRequest requestWithIdentifier:key content:content trigger:nil] withCompletionHandler:^(NSError *error) { if (error) dispatch_async(dispatch_get_main_queue(), ^{ [self.notified removeObject:key]; self.settingsError = error.localizedDescription; [self updateUI]; }); }];

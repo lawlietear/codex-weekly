@@ -55,20 +55,26 @@ def _valid_history(data):
     for profile in data["accounts"].values():
         if not isinstance(profile, dict) or not isinstance(profile.get("days"), dict):
             return False
-        for key in ("tokenSummary", "hourlySamples", "activityDays", "quotaObservation", "resetEvents"):
+        for key in ("tokenSummary", "activityDays", "quotaObservation", "lastSample", "activity"):
             if key in profile and not isinstance(profile[key], dict):
                 return False
-        if any(not isinstance(e,dict) for e in profile.get("resetEvents",{}).values()):
+        for key in ("hourlySamples", "sessionQuotaSamples", "quotaBaselines", "resetEvents", "legacyResetEvents"):
+            rows = profile.get(key, {})
+            if not isinstance(rows, dict) or any(not isinstance(row, dict) for row in rows.values()):
+                return False
+        if any(not number(row.get("at")) for row in profile.get("quotaBaselines", {}).values()):
+            return False
+        recent = profile.get("recentQuotaSamples", [])
+        if not isinstance(recent, list) or any(not isinstance(row, dict) for row in recent):
             return False
         activity = profile.get("activity")
-        if activity is not None and (not isinstance(activity, dict) or not isinstance(activity.get("threads"), list)):
+        if activity is not None and not isinstance(activity.get("threads"), list):
             return False
         if any(not isinstance(rows, dict) or any(not isinstance(row, dict) for row in rows.values()) for rows in profile.get("activityDays", {}).values()):
             return False
         sample = profile.get("lastSample")
         if sample is not None and (
-            not isinstance(sample, dict)
-            or not isinstance(sample.get("date"), str)
+            not isinstance(sample.get("date"), str)
             or not isinstance(sample.get("limitId"), str)
             or not all(number(sample.get(k)) for k in ("at", "used", "duration"))
         ):
@@ -237,6 +243,8 @@ class UsageHistory:
             row["lastReset"] = reset
             if number(usage.get("shortTermUsedPercent")):
                 row["shortUsedPercent"] = usage["shortTermUsedPercent"]
+            else:
+                row.pop("shortUsedPercent", None)
             sample = {"date": day, "at": timestamp, "used": used, "reset": reset, "duration": duration, "limitId": limit_id}
             profile["lastSample"] = sample.copy()
             if number(usage.get("shortTermUsedPercent")):
@@ -248,11 +256,11 @@ class UsageHistory:
                 if not saved_day.get("samples"):
                     continue
                 growth = growths[saved_day["date"]]
-                if number(growth["points"]):
+                saved_day["quotaChanged"] = saved_day.get("quotaChanged", False) or growth["incompatible"]
+                if not saved_day["quotaChanged"] and number(growth["points"]):
                     saved_day["observedQuotaPoints"] = growth["points"]
                 else:
                     saved_day.pop("observedQuotaPoints",None)
-                saved_day["quotaChanged"] = growth["incompatible"]
 
             _retain_activity(profile, usage.get("activity") or {}, timestamp)
             if isinstance(usage.get("activity"), dict):

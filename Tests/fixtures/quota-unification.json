@@ -458,6 +458,25 @@
   ],
   "legacyDailyCases": [
     {
+      "name": "changed-meter-does-not-relabel-first-reading-with-final-meter",
+      "range": ["2026-10-12", "2026-10-18"],
+      "data": {
+        "days": [{
+          "date": "2026-10-12",
+          "firstAt": 1791781200,
+          "firstUsedPercent": 90,
+          "firstReset": 1792386000,
+          "lastAt": 1791784800,
+          "lastUsedPercent": 12,
+          "lastReset": 1792386000,
+          "longDurationMins": 10080,
+          "limitId": "new",
+          "quotaChanged": true
+        }]
+      },
+      "expected": {"readings": 1, "cycles": 1, "points": 12}
+    },
+    {
       "name": "legacy-daily-first-and-last-samples-add-increment-only",
       "range": [
         "2026-10-12",
