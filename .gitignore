@@ -1,0 +1,19 @@
+build/
+.build/
+temp/
+Windows/.venv/
+Windows/build/
+Windows/dist/
+**/__pycache__/
+*.py[cod]
+.DS_Store
+
+# 本地归档、打包交付及个人用量导出；源码与合成测试夹具仍可提交。
+/archive/
+/exports/
+/releases/*.zip
+/releases/*.zip.sha256
+/releases/rollback/*.zip
+/releases/rollback/*.zip.sha256
+/backups/retained-data/
+/reports/usage-analysis.html

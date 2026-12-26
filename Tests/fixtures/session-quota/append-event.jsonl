@@ -1,0 +1,1 @@
+{"type":"event_msg","timestamp":"2026-10-12T03:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":22}},"rate_limits":{"limit_id":"codex","primary":{"window_minutes":10080,"used_percent":22,"resets_at":1792371600}}}}

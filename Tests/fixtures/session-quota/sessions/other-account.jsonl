@@ -1,0 +1,2 @@
+{"type":"session_meta","payload":{"id":"synthetic-session-other","creator_account_id":"synthetic-account-B"}}
+{"type":"event_msg","timestamp":"2026-10-12T03:00:00Z","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"window_minutes":10080,"used_percent":99,"resets_at":1792371600}}}}

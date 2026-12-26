@@ -1,0 +1,869 @@
+{
+  "version": 1,
+  "timezone": "Asia/Shanghai",
+  "dailyReference": 14.285714285714286,
+  "cycleCases": [
+    {
+      "name": "schedule-jitter-keeps-positive-growth",
+      "range": [
+        "2026-10-12",
+        "2026-10-18"
+      ],
+      "data": {
+        "hourlySamples": [
+          {
+            "at": 1791738000,
+            "used": 30,
+            "reset": 1792339200,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791741600,
+            "used": 40,
+            "reset": 1792339201,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791745200,
+            "used": 50,
+            "reset": 1792339199,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "points": 50,
+        "cycles": 1
+      }
+    },
+    {
+      "name": "counter-recovery-adds-only-new-peak",
+      "range": [
+        "2026-10-12",
+        "2026-10-18"
+      ],
+      "data": {
+        "hourlySamples": [
+          {
+            "at": 1791738000,
+            "used": 50,
+            "reset": 1792339200,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791741600,
+            "used": 40,
+            "reset": 1792339200,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791745200,
+            "used": 55,
+            "reset": 1792339200,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "points": 55,
+        "cycles": 1
+      }
+    },
+    {
+      "name": "same-day-cumulative-samples-count-the-peak",
+      "range": [
+        "2026-10-12",
+        "2026-10-18"
+      ],
+      "data": {
+        "hourlySamples": [
+          {
+            "at": 1791738000,
+            "used": 30,
+            "reset": 1792339200,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791741600,
+            "used": 50,
+            "reset": 1792339200,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791745200,
+            "used": 80,
+            "reset": 1792339200,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "points": 80,
+        "cycles": 1,
+        "samplingGrowth": 50
+      }
+    },
+    {
+      "name": "late-old-read-and-duplicate-reset-evidence",
+      "range": [
+        "2026-10-12",
+        "2026-10-18"
+      ],
+      "data": {
+        "hourlySamples": [
+          {
+            "at": 1791738000,
+            "used": 40,
+            "reset": 1792339200,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791864060,
+            "used": 12,
+            "reset": 1792476000,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791871200,
+            "used": 20,
+            "reset": 1792476000,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791863940,
+            "used": 90,
+            "reset": 1792339200,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ],
+        "currentQuota": {
+          "at": 1791864060,
+          "used": 12,
+          "reset": 1792476000,
+          "duration": 10080,
+          "limitId": "codex"
+        },
+        "resetEvents": [
+          {
+            "id": "reset-oct-13",
+            "at": 1791864000,
+            "date": "2026-10-13",
+            "observedAt": 1791864060,
+            "previousAt": 1791863940,
+            "previousResetAt": 1792339200,
+            "newResetAt": 1792476000,
+            "beforeUsed": 90,
+            "afterUsed": 12,
+            "limitId": "codex"
+          },
+          {
+            "id": "reset-oct-13",
+            "at": 1791864000,
+            "date": "2026-10-13",
+            "observedAt": 1791864060,
+            "previousAt": 1791863940,
+            "previousResetAt": 1792339200,
+            "newResetAt": 1792476000,
+            "beforeUsed": 90,
+            "afterUsed": 12,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "points": 110,
+        "cycles": 2,
+        "resetEvents": 1
+      }
+    },
+    {
+      "name": "empty-quota-schedule-rolls-forward-without-fake-resets",
+      "range": [
+        "2026-10-12",
+        "2026-10-18"
+      ],
+      "data": {
+        "hourlySamples": [
+          {
+            "at": 1791781200,
+            "used": 0,
+            "reset": 1792382400,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791867600,
+            "used": 0,
+            "reset": 1792468800,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791954000,
+            "used": 0,
+            "reset": 1792555200,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "points": 0,
+        "cycles": 1
+      }
+    },
+    {
+      "name": "range-boundary-does-not-carry-old-cycle-balance",
+      "range": [
+        "2026-10-12",
+        "2026-10-18"
+      ],
+      "data": {
+        "hourlySamples": [
+          {
+            "at": 1791730740,
+            "used": 50,
+            "reset": 1792334340,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791738000,
+            "used": 60,
+            "reset": 1792334340,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791741600,
+            "used": 65,
+            "reset": 1792334340,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "points": 5,
+        "cycles": 1
+      }
+    },
+    {
+      "name": "month-start-reset-tail-stays-in-previous-month",
+      "range": [
+        "2026-10-01",
+        "2026-10-31"
+      ],
+      "data": {
+        "hourlySamples": [
+          {
+            "at": 1790783940,
+            "used": 70,
+            "reset": 1791043200,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1790784060,
+            "used": 8,
+            "reset": 1791388800,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1790787600,
+            "used": 20,
+            "reset": 1791388800,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ],
+        "resetEvents": [
+          {
+            "id": "month-start",
+            "at": 1790784000,
+            "date": "2026-10-01",
+            "observedAt": 1790784060,
+            "previousAt": 1790783940,
+            "previousResetAt": 1791043200,
+            "newResetAt": 1791388800,
+            "beforeUsed": 70,
+            "afterUsed": 8,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "points": 20,
+        "cycles": 2,
+        "septemberPoints": 70
+      }
+    }
+  ],
+  "resetHistoryCases": [
+    {
+      "name": "four-minutes-early-uses-the-actual-interval",
+      "data": {
+        "hourlySamples": [
+          {
+            "at": 1791777660,
+            "used": 0,
+            "reset": 1792382400,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1792382100,
+            "used": 90,
+            "reset": 1792382400,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1792382220,
+            "used": 0,
+            "reset": 1792986960,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "scheduled",
+        "status": "estimate",
+        "elapsedDays": 6.997222222222222,
+        "costPoints": 99.96031746031746,
+        "netPoints": -9.960317460317455,
+        "previousCycleAt": 1791777600
+      }
+    },
+    {
+      "name": "four-minutes-late-uses-the-actual-interval",
+      "data": {
+        "hourlySamples": [
+          {
+            "at": 1791777660,
+            "used": 0,
+            "reset": 1792382400,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1792382340,
+            "used": 90,
+            "reset": 1792382400,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1792382700,
+            "used": 0,
+            "reset": 1792987440,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "scheduled",
+        "status": "estimate",
+        "elapsedDays": 7.002777777777778,
+        "costPoints": 100.03968253968254,
+        "netPoints": -10.039682539682545,
+        "previousCycleAt": 1791777600
+      }
+    },
+    {
+      "name": "non-week-cycle-interval-uses-actual-duration",
+      "data": {
+        "hourlySamples": [
+          {
+            "at": 1791777660,
+            "used": 0,
+            "reset": 1792382400,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1792339140,
+            "used": 90,
+            "reset": 1792382400,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1792339260,
+            "used": 0,
+            "reset": 1792944000,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "early",
+        "status": "estimate",
+        "elapsedDays": 6.5,
+        "costPoints": 92.85714285714286,
+        "netPoints": -2.857142857142861,
+        "previousCycleAt": 1791777600
+      }
+    },
+    {
+      "name": "six-minutes-after-deadline-is-scheduled-with-unknown-gap",
+      "data": {
+        "hourlySamples": [
+          {
+            "at": 1791777660,
+            "used": 0,
+            "reset": 1792382400,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1792382340,
+            "used": 90,
+            "reset": 1792382400,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1792382820,
+            "used": 0,
+            "reset": 1792987560,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "kind": "scheduled",
+        "status": "unknown_gap",
+        "previousCycleAt": 1791777600
+      }
+    }
+  ],
+  "legacyDailyCases": [
+    {
+      "name": "legacy-daily-first-and-last-samples-add-increment-only",
+      "range": [
+        "2026-10-12",
+        "2026-10-18"
+      ],
+      "data": {
+        "days": [
+          {
+            "date": "2026-10-12",
+            "firstAt": 1791781200,
+            "firstUsedPercent": 30,
+            "firstReset": 1792330800,
+            "lastAt": 1791784800,
+            "lastUsedPercent": 50,
+            "lastReset": 1792330800,
+            "longDurationMins": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "readings": 2,
+        "cycles": 1,
+        "points": 20
+      }
+    },
+    {
+      "name": "legacy-daily-last-reset-splits-real-cycle-change",
+      "range": [
+        "2026-10-12",
+        "2026-10-18"
+      ],
+      "data": {
+        "days": [
+          {
+            "date": "2026-10-12",
+            "firstAt": 1791781200,
+            "firstUsedPercent": 80,
+            "firstReset": 1792386000,
+            "lastAt": 1791867600,
+            "lastUsedPercent": 12,
+            "lastReset": 1792472400,
+            "longDurationMins": 10080,
+            "limitId": "codex",
+            "resetObserved": true
+          }
+        ]
+      },
+      "expected": {
+        "readings": 2,
+        "cycles": 2,
+        "points": 92
+      }
+    },
+    {
+      "name": "legacy-reset-flag-does-not-copy-first-reset-to-ambiguous-last-sample",
+      "range": [
+        "2026-10-12",
+        "2026-10-18"
+      ],
+      "data": {
+        "days": [
+          {
+            "date": "2026-10-12",
+            "firstAt": 1791781200,
+            "firstUsedPercent": 80,
+            "firstReset": 1792386000,
+            "lastAt": 1791867600,
+            "lastUsedPercent": 12,
+            "longDurationMins": 10080,
+            "limitId": "codex",
+            "resetObserved": true
+          }
+        ]
+      },
+      "expected": {
+        "readings": 1,
+        "cycles": 1,
+        "points": 80
+      }
+    },
+    {
+      "name": "legacy-daily-last-sample-falls-back-to-first-reset-when-unambiguous",
+      "range": [
+        "2026-10-12",
+        "2026-10-18"
+      ],
+      "data": {
+        "days": [
+          {
+            "date": "2026-10-12",
+            "firstAt": 1791781200,
+            "firstUsedPercent": 30,
+            "firstReset": 1792330800,
+            "lastAt": 1791784800,
+            "lastUsedPercent": 50,
+            "longDurationMins": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "expected": {
+        "readings": 2,
+        "cycles": 1,
+        "points": 20
+      }
+    }
+  ],
+  "dailyCases": [
+    {
+      "name": "near-midnight-before-boundary-is-marked-approximate",
+      "today": "2026-10-13",
+      "data": {
+        "today": "2026-10-13",
+        "hourlySamples": [
+          {
+            "at": 1791820740,
+            "used": 20,
+            "reset": 1792425540,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791824340,
+            "used": 21,
+            "reset": 1792425540,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791827940,
+            "used": 22,
+            "reset": 1792425540,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791831540,
+            "used": 23,
+            "reset": 1792425540,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791835140,
+            "used": 28,
+            "reset": 1792425540,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "quota": {
+        "at": 1791835140,
+        "used": 28,
+        "reset": 1792425540,
+        "duration": 10080,
+        "limitId": "codex",
+        "source": "refresh"
+      },
+      "expected": {
+        "kind": "estimated",
+        "value": 8,
+        "labelContains": "约"
+      }
+    },
+    {
+      "name": "near-midnight-real-zero-stays-zero",
+      "today": "2026-10-13",
+      "data": {
+        "today": "2026-10-13",
+        "hourlySamples": [
+          {
+            "at": 1791821100,
+            "used": 0,
+            "reset": 1792422300,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791824700,
+            "used": 0,
+            "reset": 1792422300,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791828300,
+            "used": 0,
+            "reset": 1792422300,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791831900,
+            "used": 0,
+            "reset": 1792422300,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "quota": {
+        "at": 1791831900,
+        "used": 0,
+        "reset": 1792422300,
+        "duration": 10080,
+        "limitId": "codex",
+        "source": "refresh"
+      },
+      "expected": {
+        "kind": "estimated",
+        "value": 0,
+        "labelContains": "约"
+      }
+    },
+    {
+      "name": "missing-midnight-baseline-stays-partial",
+      "today": "2026-10-13",
+      "data": {
+        "today": "2026-10-13",
+        "hourlySamples": [
+          {
+            "at": 1791824400,
+            "used": 20,
+            "reset": 1792393200,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791828000,
+            "used": 22,
+            "reset": 1792393200,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791831600,
+            "used": 25,
+            "reset": 1792393200,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "quota": {
+        "at": 1791831600,
+        "used": 25,
+        "reset": 1792393200,
+        "duration": 10080,
+        "limitId": "codex",
+        "source": "refresh"
+      },
+      "expected": {
+        "kind": "partial",
+        "value": null
+      }
+    },
+    {
+      "name": "collection-gap-keeps-today-partial",
+      "today": "2026-10-13",
+      "data": {
+        "today": "2026-10-13",
+        "hourlySamples": [
+          {
+            "at": 1791821100,
+            "used": 20,
+            "reset": 1792389900,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791824700,
+            "used": 21,
+            "reset": 1792389900,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "quota": {
+        "at": 1791831600,
+        "used": 28,
+        "reset": 1792389900,
+        "duration": 10080,
+        "limitId": "codex",
+        "source": "refresh"
+      },
+      "expected": {
+        "kind": "partial",
+        "value": null
+      }
+    },
+    {
+      "name": "today-reset-total-takes-priority",
+      "today": "2026-10-13",
+      "data": {
+        "today": "2026-10-13",
+        "hourlySamples": [
+          {
+            "at": 1791821100,
+            "used": 30,
+            "reset": 1792425900,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791824700,
+            "used": 31,
+            "reset": 1792425900,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "quota": {
+        "at": 1791871200,
+        "used": 12,
+        "reset": 1792476000,
+        "duration": 10080,
+        "limitId": "codex",
+        "source": "refresh"
+      },
+      "expected": {
+        "kind": "reset_today",
+        "value": 12
+      }
+    },
+    {
+      "name": "zero-quota-schedule-rolls-across-midnight-without-false-reset-today",
+      "today": "2026-10-13",
+      "data": {
+        "today": "2026-10-13",
+        "hourlySamples": [
+          {
+            "at": 1791820500,
+            "used": 0,
+            "reset": 1792425300,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791821100,
+            "used": 0,
+            "reset": 1792425900,
+            "duration": 10080,
+            "limitId": "codex"
+          },
+          {
+            "at": 1791824700,
+            "used": 0,
+            "reset": 1792425900,
+            "duration": 10080,
+            "limitId": "codex"
+          }
+        ]
+      },
+      "quota": {
+        "at": 1791824700,
+        "used": 0,
+        "reset": 1792425900,
+        "duration": 10080,
+        "limitId": "codex",
+        "source": "refresh"
+      },
+      "expected": {
+        "kind": "estimated",
+        "value": 0,
+        "labelContains": "约",
+        "cycles": 1,
+        "resetEvents": 0
+      }
+    }
+  ],
+  "remainingCases": [
+    {
+      "used": 60.5,
+      "expectedUsed": 60,
+      "expectedRemaining": 40
+    },
+    {
+      "used": 59.5,
+      "expectedUsed": 60,
+      "expectedRemaining": 40
+    },
+    {
+      "used": 61.5,
+      "expectedUsed": 62,
+      "expectedRemaining": 38
+    }
+  ],
+  "referenceCases": [
+    {
+      "used": 90,
+      "elapsedDays": 1,
+      "expectedDifference": 75.71428571428571
+    },
+    {
+      "used": 90,
+      "elapsedDays": 2,
+      "expectedDifference": 61.42857142857143
+    },
+    {
+      "used": 100,
+      "elapsedDays": 7,
+      "expectedDifference": 0
+    }
+  ]
+}

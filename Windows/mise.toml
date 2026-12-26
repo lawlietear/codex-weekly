@@ -1,0 +1,33 @@
+[tools]
+python = "3.14.8"
+
+[env]
+UV_PYTHON = { value = "{{ tools.python.path }}", tools = true }
+UV_PYTHON_DOWNLOADS = "never"
+
+[tasks.setup]
+run = "uv sync --locked"
+
+[tasks.check]
+run = 'uv run --locked python -c "import sys,PIL;print(sys.version);print(sys.executable);print(PIL.__version__)"'
+
+[tasks.test]
+run = 'uv run --locked python -B -m unittest discover -s . -p "test_*.py" -v'
+
+[tasks.check-portable]
+description = "Mac 只读核对可移植验证环境，不触碰 Windows .venv"
+env = { UV_PROJECT_ENVIRONMENT = "{{config_root}}/../temp/mac-validation-venv" }
+run = 'uv run --locked python -c "import sys,PIL;print(sys.version);print(sys.executable);print(PIL.__version__)"'
+
+[tasks.test-portable]
+description = "Mac 可移植离线回归，使用现有独立验证环境"
+env = { UV_PROJECT_ENVIRONMENT = "{{config_root}}/../temp/mac-validation-venv" }
+run = 'uv run --locked python -B -m unittest discover -s . -p "test_*.py" -v'
+
+[tasks.app]
+description = "仅在 Windows 启动原托盘程序"
+run = "uv run --locked python codex_weekly.py"
+
+[tasks.build]
+description = "仅在 Windows 安装打包组后生成 EXE"
+run = "uv run --locked --group build powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1"
