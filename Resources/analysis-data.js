@@ -152,10 +152,10 @@ const CWAnalysis = (() => {
     }
     return {points:kinds.size>1 ? null : known ? points : null,partial:true,incompatible:kinds.size>1};
   }
-  function samplingGrowth(data,day) {
+  function samplingGrowth(data,day,cycles=null) {
     const from=new Date(day+'T00:00:00').getTime()/1000,to=new Date(addDays(day,1)+'T00:00:00').getTime()/1000;
     const windows=new Set((data.hourlySamples || []).filter(q=>q && valid(q.at) && q.at>=from && q.at<to && valid(q.used) && q.used>=0 && q.used<=100).map(q=>q.limitId+':'+q.duration));
-    const cycles=quotaCycles({hourlySamples:data.hourlySamples || []});
+    cycles=cycles || quotaCycles({hourlySamples:data.hourlySamples || []});
     let points=0,count=0; const kinds=new Set();
     for (const cycle of cycles) {
       const rows=cycle.samples.filter(q=>q.at>=from && q.at<to);
@@ -167,6 +167,10 @@ const CWAnalysis = (() => {
     }
     const incompatible=kinds.size>1 || windows.size>1;
     return {points:incompatible ? null : count ? points : null,partial:true,incompatible};
+  }
+  function samplingGrowthByDay(data,days) {
+    const cycles=quotaCycles({hourlySamples:data.hourlySamples || []});
+    return Object.fromEntries(days.map(day=>[day,samplingGrowth(data,day,cycles)]));
   }
   function dailyQuotaStatus(data,quota,day=data.today) {
     const localDay=at=>{const d=new Date(at*1000);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
@@ -246,5 +250,5 @@ const CWAnalysis = (() => {
       netPoints:known.length&&!incompatible?known.reduce((n,e)=>n+e.netPoints,0):null};
   }
   return {valid,DAILY_REFERENCE,addDays,period,periodEnd,aggregate,totals,tasks,projects,comparison,insights,collection,
-    quotaStatus,quotaReadings,isQuotaReset,quotaCycles,samplingGrowth,dailyQuotaStatus,quotaGameStatus,cumulativeQuota,cumulativeExcess,resetHistory,resetTotals};
+    quotaStatus,quotaReadings,isQuotaReset,quotaCycles,samplingGrowth,samplingGrowthByDay,dailyQuotaStatus,quotaGameStatus,cumulativeQuota,cumulativeExcess,resetHistory,resetTotals};
 })();

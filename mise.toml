@@ -1,0 +1,20 @@
+# macOS 主程序使用系统 Command Line Tools，Windows 子模块独立管理 Python。
+[tasks.check]
+run = "xcrun --find clang"
+
+[tasks.build]
+run = "sh build.sh"
+
+[tasks.app]
+run = "open build/CodexWeekly.app"
+
+[tasks.test]
+run = "sh test.sh"
+
+[tasks.test-html]
+description = "检查已导出的真实 HTML 快照与离线渲染"
+run = "sh test-html.sh"
+
+[tasks.build-mini]
+description = "构建 CodexWeekly Mini 启动入口"
+run = "sh Mini/build.sh"

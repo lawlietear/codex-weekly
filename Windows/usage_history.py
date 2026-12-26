@@ -136,13 +136,28 @@ def quota_game_status(profile, quota, timestamp):
     return quota_math.quota_game_status(quota_math.math_data(profile,quota,timestamp),quota,timestamp)
 
 
+def _history_transaction(data, key, recording=False):
+    # Copy only branches written by this transaction; publish after atomic_write.
+    next_data = dict(data)
+    accounts = next_data["accounts"] = dict(data["accounts"])
+    profile = accounts[key] = dict(accounts.get(key, {"days": {}}))
+    if recording:
+        profile["days"] = {day: dict(row) for day, row in profile["days"].items()}
+        profile["hourlySamples"] = dict(profile.get("hourlySamples", {}))
+        if "activityDays" in profile:
+            profile["activityDays"] = {day: dict(rows) for day, rows in profile["activityDays"].items()}
+        if "tokenSummary" in profile:
+            profile["tokenSummary"] = dict(profile["tokenSummary"])
+    return next_data
+
+
 def _observe_quota(profile, usage, timestamp):
     q=dict(at=timestamp,date=datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d"),used=usage["usedPercent"],reset=usage.get("resetsAt"),duration=usage["windowDurationMins"],limitId=usage["limitId"],source="refresh")
     if profile.get("quotaMathVersion") != 2:
         profile["legacyResetEvents"] = copy.deepcopy(profile.get("resetEvents",{}))
         profile["quotaMathVersion"] = 2
     if isinstance(usage.get("sessionQuotaSamples"),list):
-        saved = profile.setdefault("sessionQuotaSamples",{})
+        saved = profile["sessionQuotaSamples"] = dict(profile.get("sessionQuotaSamples",{}))
         for sample in usage["sessionQuotaSamples"]:
             identity = "{}:{}:{}:{}".format(sample["limitId"],sample["at"],sample["reset"],sample["used"])
             saved[identity] = sample
@@ -151,7 +166,7 @@ def _observe_quota(profile, usage, timestamp):
         recent.append(profile["quotaObservation"])
     profile["recentQuotaSamples"] = (recent+[q])[-2:]
     midnight = datetime.fromtimestamp(timestamp).replace(hour=0,minute=0,second=0,microsecond=0)
-    baselines = profile.setdefault("quotaBaselines",{})
+    baselines = profile["quotaBaselines"] = dict(profile.get("quotaBaselines",{}))
     for boundary in (midnight,midnight+timedelta(days=1)):
         distance = abs(timestamp-boundary.timestamp())
         day = boundary.strftime("%Y-%m-%d")
@@ -182,6 +197,13 @@ class UsageHistory:
         with self.lock:
             return copy.deepcopy(self.data["accounts"].get(key))
 
+    def profile_metadata(self, key):
+        with self.lock:
+            profile = self.data["accounts"].get(key, {})
+            return {"lastSample": dict(profile.get("lastSample", {})),
+                    "hasActivity": bool(profile.get("activity")),
+                    "resetEventCount": len(profile.get("resetEvents", {}))}
+
     def is_record_due(self, timestamp, key):
         with self.lock:
             profile = self.data["accounts"].get(key, {})
@@ -199,8 +221,8 @@ class UsageHistory:
                 raise ValueError(usage.get("historyError") or "无法识别账户，未保存历史")
             if not self.is_record_due(timestamp, key):
                 return False
-            next_data = copy.deepcopy(self.data)
-            profile = next_data["accounts"].setdefault(key, {"days": {}})
+            next_data = _history_transaction(self.data, key, recording=True)
+            profile = next_data["accounts"][key]
             _observe_quota(profile,usage,timestamp)
             days = profile["days"]
             day = datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d")
@@ -219,12 +241,13 @@ class UsageHistory:
             profile["lastSample"] = sample.copy()
             if number(usage.get("shortTermUsedPercent")):
                 sample["shortUsedPercent"] = usage["shortTermUsedPercent"]
-            profile.setdefault("hourlySamples", {})[str(math.floor(timestamp / 3600))] = sample
-            data = quota_math.math_data(profile,profile.get("quotaObservation"),timestamp)
+            profile["hourlySamples"][str(math.floor(timestamp / 3600))] = sample
+            growths = quota_math.sampling_growth_by_day(
+                {"hourlySamples": list(profile["hourlySamples"].values())}, days)
             for saved_day in days.values():
                 if not saved_day.get("samples"):
                     continue
-                growth = quota_math.sampling_growth(data,saved_day["date"])
+                growth = growths[saved_day["date"]]
                 if number(growth["points"]):
                     saved_day["observedQuotaPoints"] = growth["points"]
                 else:
@@ -253,7 +276,7 @@ class UsageHistory:
                         continue
                     target = days.setdefault(token_day, {"date": token_day})
                     target.update(tokens=bucket["tokens"], tokensUpdatedAt=timestamp)
-            atomic_write(self.path, json.dumps(next_data, ensure_ascii=False, indent=2, allow_nan=False))
+            atomic_write(self.path, json.dumps(next_data, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
             self.data = next_data
             return True
 
@@ -264,10 +287,10 @@ class UsageHistory:
             key=usage.get("accountKey")
             if not key:
                 raise ValueError("无法识别账户，未保存重置观察")
-            next_data=copy.deepcopy(self.data)
-            profile=next_data["accounts"].setdefault(key,{"days":{}})
+            next_data=_history_transaction(self.data,key)
+            profile=next_data["accounts"][key]
             _observe_quota(profile,usage,timestamp)
-            atomic_write(self.path,json.dumps(next_data,ensure_ascii=False,indent=2,allow_nan=False))
+            atomic_write(self.path,json.dumps(next_data,ensure_ascii=False,separators=(",", ":"),allow_nan=False))
             self.data=next_data
 
     def analysis_path(self, key):

@@ -13,9 +13,13 @@
     <key>CFBundleIconFile</key>
     <string>StormGPTPlainIcon</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.6.6</string>
+    <string>2.6.8</string>
     <key>CFBundleVersion</key>
-    <string>23</string>
+    <string>27</string>
+    <key>CFBundleURLTypes</key><array><dict>
+        <key>CFBundleURLName</key><string>local.codexweekly.card</string>
+        <key>CFBundleURLSchemes</key><array><string>codexweekly</string></array>
+    </dict></array>
     <key>LSUIElement</key>
     <true/>
     <key>LSMinimumSystemVersion</key>

@@ -109,11 +109,13 @@ def cumulative_quota(data, start, end):
     return dict(points=None if len(kinds)>1 or not known else points, partial=True, incompatible=len(kinds)>1)
 
 
-def sampling_growth(data, day):
+def sampling_growth(data, day, *, cycles=None):
     begin, finish = _bounds(day, day)
     windows = {(q.get("limitId"),q.get("duration")) for q in data.get("hourlySamples",[]) if isinstance(q,dict) and number(q.get("at")) and begin<=q["at"]<finish and number(q.get("used")) and 0<=q["used"]<=100}
     points, count, kinds = 0, 0, set()
-    for cycle in quota_cycles({"hourlySamples": data.get("hourlySamples", [])}):
+    if cycles is None:
+        cycles = quota_cycles({"hourlySamples": data.get("hourlySamples", [])})
+    for cycle in cycles:
         rows = [q for q in cycle["samples"] if begin <= q["at"] < finish]
         if not rows:
             continue
@@ -123,6 +125,11 @@ def sampling_growth(data, day):
         count += len(rows)
     incompatible = len(kinds)>1 or len(windows)>1
     return dict(points=None if incompatible or not count else points, partial=True, incompatible=incompatible)
+
+
+def sampling_growth_by_day(data, days):
+    cycles = quota_cycles({"hourlySamples": data.get("hourlySamples", [])})
+    return {day: sampling_growth(data, day, cycles=cycles) for day in days}
 
 
 def daily_quota_status(data, quota, day=None):

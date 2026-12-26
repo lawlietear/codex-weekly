@@ -293,6 +293,8 @@ class CodexWeeklyTests(unittest.TestCase):
             "alwaysOnTop": True,
             "cardTheme": "letter",
             "cardPosition": [-1640, 120],
+            "cardMode": "mini",
+            "miniPosition": [42, 43],
         }
         writer = mock_open()
         with patch("builtins.open", writer), \

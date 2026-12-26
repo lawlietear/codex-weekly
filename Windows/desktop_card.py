@@ -33,13 +33,14 @@ def fit_position(position, size, work):
     return (max(left, min(x, right - width)), max(top, min(y, bottom - height)))
 
 
+class MonitorInfo(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
+                ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
+
+
 def work_area(point, fallback):
     if os.name != "nt":
         return fallback
-
-    class MonitorInfo(ctypes.Structure):
-        _fields_ = [("size", wintypes.DWORD), ("monitor", wintypes.RECT),
-                    ("work", wintypes.RECT), ("flags", wintypes.DWORD)]
 
     user = ctypes.windll.user32
     user.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
@@ -72,7 +73,7 @@ def window_scale(window):
     return window.winfo_fpixels("1i") / 96
 
 
-def round_window(window, width, height, scale):
+def round_window(window, width, height, scale, radius=16):
     if os.name != "nt":
         return
     gdi, user = ctypes.windll.gdi32, ctypes.windll.user32
@@ -81,7 +82,7 @@ def round_window(window, width, height, scale):
     user.SetWindowRgn.argtypes = (ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL)
     user.SetWindowRgn.restype = ctypes.c_int
     gdi.DeleteObject.argtypes = (ctypes.c_void_p,)
-    diameter = round(32 * scale)
+    diameter = round(2 * radius * scale)
     region = gdi.CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter)
     # Windows owns the region after a successful SetWindowRgn call.
     if region and not user.SetWindowRgn(window_handle(window), region, True):
@@ -222,3 +223,48 @@ def render_card(resource_root, theme, *, remaining=None, benefit="等待读取",
     ImageDraw.Draw(mask).rounded_rectangle((0,0,1199,height*3-1),radius=54,fill=255)
     image.putalpha(mask)
     return image.resize((width,round(width*height/400)),Image.Resampling.LANCZOS)
+
+
+def covers_monitor(client, monitor):
+    left, top, right, bottom = client
+    ml, mt, mr, mb = monitor
+    return left <= ml and top <= mt and right >= mr and bottom >= mb
+
+
+def foreground_fullscreen(point):
+    """Compare the other app's client area with the card's monitor, in screen pixels."""
+    if os.name != "nt":
+        return False
+    user = ctypes.windll.user32
+    user.GetForegroundWindow.restype = wintypes.HWND
+    hwnd = user.GetForegroundWindow()
+    if not hwnd:
+        return False
+    pid = wintypes.DWORD()
+    user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value == os.getpid():
+        return False
+    name = ctypes.create_unicode_buffer(256)
+    user.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    user.GetClassNameW(hwnd, name, len(name))
+    if name.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+        return False
+
+    rect = wintypes.RECT()
+    user.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+    user.ClientToScreen.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.POINT))
+    origin = wintypes.POINT()
+    if not user.GetClientRect(hwnd, ctypes.byref(rect)) or not user.ClientToScreen(hwnd, ctypes.byref(origin)):
+        return False
+    info = MonitorInfo()
+    info.size = ctypes.sizeof(info)
+    user.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+    user.MonitorFromPoint.restype = ctypes.c_void_p
+    user.GetMonitorInfoW.argtypes = (ctypes.c_void_p, ctypes.POINTER(MonitorInfo))
+    handle = user.MonitorFromPoint(wintypes.POINT(*point), 2)
+    if not user.GetMonitorInfoW(handle, ctypes.byref(info)):
+        return False
+    monitor = info.monitor
+    return covers_monitor((origin.x, origin.y, origin.x+rect.right, origin.y+rect.bottom),
+                          (monitor.left, monitor.top, monitor.right, monitor.bottom))

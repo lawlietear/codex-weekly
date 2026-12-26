@@ -16,7 +16,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller unavailable. Use mise run build to load locked build dependencies."
 }
 
-foreach ($Asset in @("analysis.html", "analysis-data.js", "analysis-ui.js", "analysis-cover.jpg", "AppIcon.png")) {
+foreach ($Asset in @("analysis.html", "analysis-data.js", "analysis-ui.js", "analysis-cover.jpg", "AppIcon.png", "Mini/type.png", "Mini/type.json")) {
     if (-not (Test-Path -LiteralPath (Join-Path $AnalysisResources $Asset))) {
         throw "Missing shared resource $Asset. Keep Resources/ beside Windows/."
     }
@@ -54,6 +54,7 @@ python -m PyInstaller `
     --add-data "$(Join-Path $AnalysisResources 'analysis-ui.js');Resources" `
     --add-data "$(Join-Path $AnalysisResources 'analysis-cover.jpg');Resources" `
     --add-data "$(Join-Path $AnalysisResources 'Themes');Resources/Themes" `
+    --add-data "$(Join-Path $AnalysisResources 'Mini');Resources/Mini" `
     --version-file $VersionPath `
     --specpath ".build" `
     --workpath ".build/pyinstaller" `

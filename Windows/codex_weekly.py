@@ -23,13 +23,15 @@ from usage_history import UsageHistory, account_key, number, collection_status, 
 import pystray
 from PIL import Image, ImageTk
 from desktop_card import THEMES, card_theme, card_position, fit_position, work_area, window_scale, round_window, render_card
+from desktop_card import foreground_fullscreen
+from mini_card import render_mini
 from session_quota import read_session_quota
 
 
 REFRESH_INTERVAL_SEC = 5 * 60
 REQUEST_TIMEOUT_SEC = 12
 APP_NAME = "CodexWeekly"
-APP_VERSION = "2.6.4"
+APP_VERSION = "2.6.5"
 APP_USER_MODEL_ID = "CodexWeekly.App"
 SETTINGS_FILENAME = "settings.json"
 _GUI_RELAUNCH_ENV = "CODEX_WEEKLY_GUI_RELAUNCHED"
@@ -58,6 +60,8 @@ def load_settings(path=None):
         "alwaysOnTop": False,
         "cardTheme": "storm",
         "cardPosition": None,
+        "miniPosition": None,
+        "cardMode": "standard",
     }
     try:
         with open(path or _settings_file_path(), "r", encoding="utf-8") as handle:
@@ -70,6 +74,8 @@ def load_settings(path=None):
     defaults["alwaysOnTop"] = bool(defaults["alwaysOnTop"])
     defaults["cardTheme"] = card_theme(defaults["cardTheme"])
     defaults["cardPosition"] = card_position(defaults["cardPosition"])
+    defaults["miniPosition"] = card_position(defaults["miniPosition"])
+    defaults["cardMode"] = "mini" if defaults["cardMode"] == "mini" else "standard"
     return defaults
 
 
@@ -85,6 +91,8 @@ def save_settings(settings, path=None):
         "alwaysOnTop": bool(settings.get("alwaysOnTop", False)),
         "cardTheme": card_theme(settings.get("cardTheme")),
         "cardPosition": card_position(settings.get("cardPosition")),
+        "miniPosition": card_position(settings.get("miniPosition")),
+        "cardMode": "mini" if settings.get("cardMode") == "mini" else "standard",
     }
     with open(temporary, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=False, indent=2)
@@ -596,7 +604,7 @@ class DisplayWindow:
     def __init__(self, on_refresh, on_configure, on_close, opacity=1.0,
                  always_on_top=False, on_appearance_change=None, on_analysis=None,
                  theme="storm", position=None, on_card_change=None, on_history=None,
-                 on_notifications=None, on_autostart=None, on_quit=None, options=None):
+                 on_notifications=None, on_autostart=None, on_quit=None, options=None, mode="standard", mini_position=None, on_fullscreen=None):
         self.on_refresh, self.on_configure, self.on_close = on_refresh, on_configure, on_close
         self.on_analysis, self.on_history = on_analysis, on_history
         self.on_appearance_change, self.on_card_change = on_appearance_change, on_card_change
@@ -604,7 +612,12 @@ class DisplayWindow:
         self.options = options
         self.opacity = _coerce_window_opacity(opacity)
         self.always_on_top = bool(always_on_top)
-        self.theme, self.position = card_theme(theme), card_position(position)
+        self.theme = card_theme(theme)
+        self.mode = "mini" if mode == "mini" else "standard"
+        self.positions = {"mini": card_position(mini_position), "standard": card_position(position)}
+        self.position = self.positions[self.mode]
+        self.on_fullscreen = on_fullscreen
+        self.fullscreen_hidden = False
         self.window, self.canvas, self.photo, self.window_icon = None, None, None, None
         self.context_menu = None
         self.display_width, self.display_height, self.scale = 360, 252, 1.0
@@ -647,16 +660,20 @@ class DisplayWindow:
             self.scale = window_scale(self.window)
             self._apply_latest_state()
             self._place_card(self.position)
-            self.window.deiconify()
+            if not self._sync_fullscreen():
+                self.window.deiconify()
             self._apply_region()
             self.canvas.focus_set()
             self.starting = False
             self.window.after(150, self._pump)
             self.window.after(60000, self._minute_tick)
+            self.window.after(500, self._check_fullscreen)
             self.window.mainloop()
         finally:
             with self.lock:
                 self.window, self.canvas, self.photo, self.window_icon, self.starting = None, None, None, None, False
+            if self.fullscreen_hidden and self.on_fullscreen:
+                self.on_fullscreen(False)
             if self.on_close:
                 self.on_close()
 
@@ -674,7 +691,22 @@ class DisplayWindow:
             if command == "close":
                 self.window.destroy()
                 return
-            if command == "show":
+            if isinstance(command, tuple):
+                action, value = command
+                if action == "mode":
+                    self._toggle_mode()
+                elif action == "theme":
+                    self._change_theme(value)
+                elif action == "opacity":
+                    self._set_opacity(value)
+                elif action == "topmost":
+                    self._set_topmost(not self.always_on_top)
+                elif action == "configure":
+                    self._configure()
+                elif action == "diagnostics":
+                    self._copy_diagnostic()
+                continue
+            if command == "show" and not self._sync_fullscreen():
                 self.window.deiconify()
                 self._place_card(self.position)
                 self.window.lift()
@@ -685,6 +717,24 @@ class DisplayWindow:
         if dirty:
             self._apply_latest_state()
         self.window.after(150, self._pump)
+
+    def _sync_fullscreen(self):
+        x, y = self.position
+        hidden = foreground_fullscreen((x+self.display_width//2, y+self.display_height//2))
+        if hidden != self.fullscreen_hidden:
+            self.fullscreen_hidden = hidden
+            if hidden:
+                self.window.withdraw()
+            else:
+                self.window.deiconify()
+                self._apply_region()
+            if self.on_fullscreen:
+                self.on_fullscreen(hidden)
+        return hidden
+
+    def _check_fullscreen(self):
+        self._sync_fullscreen()
+        self.window.after(500, self._check_fullscreen)
 
     def _minute_tick(self):
         self._apply_latest_state()
@@ -711,7 +761,8 @@ class DisplayWindow:
             self.window.geometry("{:+d}{:+d}".format(x, y))
 
     def _apply_region(self):
-        round_window(self.window, self.display_width, self.display_height, self.scale)
+        round_window(self.window, self.display_width, self.display_height, self.scale,
+                     radius=25 if self.mode == "mini" else 16)
 
     def _on_configure(self, event):
         if event.widget != self.window:
@@ -739,14 +790,25 @@ class DisplayWindow:
             self._place_card([self.window.winfo_x(), self.window.winfo_y()])
             self._persist_card()
 
-    def _change_theme(self, value):
-        self.theme = card_theme(value)
+    def _select_mode(self, mode):
+        self.positions[self.mode] = self.position
+        self.mode = mode
+        self.position = self.positions[mode] or self.position
+        self.placed = False
         self._apply_latest_state()
         self._persist_card()
 
+    def _toggle_mode(self):
+        self._select_mode("standard" if self.mode == "mini" else "mini")
+
+    def _change_theme(self, value):
+        self.theme = card_theme(value)
+        self._select_mode("standard")
+
     def _persist_card(self):
         if self.on_card_change:
-            self.on_card_change(self.theme, self.position)
+            self.positions[self.mode] = self.position
+            self.on_card_change(self.theme, self.positions["standard"], self.mode, self.positions["mini"])
 
     def _context_menu(self, event):
         if self.context_menu:
@@ -757,11 +819,13 @@ class DisplayWindow:
         menu.add_command(label="用量分析", command=self._analyze)
         menu.add_command(label="每日历史", command=self.on_history or self._analyze)
         menu.add_separator()
+        menu.add_command(label="切换到标准卡片" if self.mode == "mini" else "切换到 Mini 卡片",
+                         command=self._toggle_mode)
         themes = tk.Menu(menu, tearoff=False)
         self.theme_var = tk.StringVar(master=self.window, value=self.theme)
         for key, name in THEMES.items():
             themes.add_radiobutton(label=name, variable=self.theme_var, value=key, command=lambda t=key: self._change_theme(t))
-        menu.add_cascade(label="主题", menu=themes)
+        menu.add_cascade(label="标准卡片主题" if self.mode == "mini" else "主题", menu=themes)
         settings = tk.Menu(menu, tearoff=False)
         self.top_var = tk.BooleanVar(master=self.window, value=self.always_on_top)
         settings.add_checkbutton(label="置顶", variable=self.top_var, command=self._toggle_topmost)
@@ -793,7 +857,10 @@ class DisplayWindow:
         self._persist_appearance()
 
     def _toggle_topmost(self):
-        self.always_on_top = self.top_var.get()
+        self._set_topmost(self.top_var.get())
+
+    def _set_topmost(self, enabled):
+        self.always_on_top = enabled
         self.window.attributes("-topmost", self.always_on_top)
         self._persist_appearance()
 
@@ -830,14 +897,33 @@ class DisplayWindow:
             return
         with self.lock:
             usage, error, refresh, refreshing = self.latest_usage, self.latest_error, self.latest_refresh, self.refreshing
-            profile, notice = self.collection_profile, self.latest_notice
+            notice = self.latest_notice
+        if self.mode == "mini":
+            image = render_mini(analysis_resources(), usage, error, refresh, time.time(), round(164*self.scale))
+            self.window.title("CodexWeekly Mini")
+        else:
+            image = self._standard_image(usage, error, refresh, refreshing, notice)
+            self.window.title("CodexWeekly · 桌面卡片")
+        old_height = self.display_height
+        self.display_width, self.display_height = image.size
+        self.photo = ImageTk.PhotoImage(image, master=self.window)
+        self.canvas.itemconfigure(self.image_item, image=self.photo)
+        if self.placed:
+            # Keep the card's bottom edge fixed when optional rows appear.
+            self.position = [self.window.winfo_x(), self.window.winfo_y()+old_height-self.display_height]
+        self._place_card(self.position)
+        self.window.update_idletasks()
+        self._apply_region()
+
+    def _standard_image(self, usage, error, refresh, refreshing, notice):
         remaining, benefit, loss, short = None, "等待读取", False, ()
         reset_date, countdown = "下次重置时间待更新", "正在读取…"
         if usage:
             remaining = _remaining_percent(usage["usedPercent"])
             quota = {"used":usage["usedPercent"], "at":refresh, "duration":usage["windowDurationMins"],
                      "reset":usage.get("resetsAt"), "limitId":usage["limitId"], "source":"cached" if error else "refresh"}
-            net = quota_game_status(profile, quota, time.time())["netPoints"]
+            # The card displays only the current-quota reset estimate.
+            net = quota_game_status(None, quota, time.time())["netPoints"]
             benefit = "{} {:.2f}%".format("多用" if net>=0 else "少用", abs(net)) if number(net) else "暂无法估算"
             loss = number(net) and net<0
             countdown, _detail = _format_reset_details(usage.get("resetsAt"))
@@ -849,20 +935,10 @@ class DisplayWindow:
         when = datetime.fromtimestamp(refresh).strftime("%H:%M") if number(refresh) else ""
         status = "{} {}".format("刷新中" if refreshing else "已过期" if error else "更新于" if refresh else "等待读取", when).strip()
         warning = "额度读取失败 · 已保留上次数据" if error and usage else "额度读取失败" if error else "部分数据未更新" if notice else None
-        image = render_card(analysis_resources(), self.theme, remaining=remaining, benefit=benefit, loss=loss,
+        return render_card(analysis_resources(), self.theme, remaining=remaining, benefit=benefit, loss=loss,
                             cached=bool(error), reset_date=reset_date, countdown=countdown, status=status,
                             short_lines=short, warning=warning, width=round(360*self.scale),
                             weekly=not usage or usage.get("windowDurationMins")==10080)
-        old_height = self.display_height
-        self.display_width, self.display_height = image.size
-        self.photo = ImageTk.PhotoImage(image, master=self.window)
-        self.canvas.itemconfigure(self.image_item, image=self.photo)
-        if self.placed:
-            # Keep the card's bottom edge fixed when optional rows appear.
-            self.position = [self.window.winfo_x(), self.window.winfo_y()+old_height-self.display_height]
-        self._place_card(self.position)
-        self.window.update_idletasks()
-        self._apply_region()
 
     def update(self, usage=None, error=None, last_refresh=None, last_attempt=None,
                refreshing=False, notice=None, collection_profile=None, **_ignored):
@@ -950,21 +1026,41 @@ class CodexWeeklyWindows:
         self._schedule_refresh()
 
     def _build_menu(self):
-        return pystray.Menu(
-            pystray.MenuItem("显示桌面卡片", self._on_show_window, default=True),
-            pystray.MenuItem("立即刷新", self._on_refresh),
-            pystray.MenuItem("HTML 用量分析", self._show_analysis),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem(
-                "低额度提醒", self._on_toggle_notifications,
-                checked=lambda _item: bool(self.settings.get("notificationsEnabled")),
-            ),
-            pystray.MenuItem(
-                "开机启动", self._on_toggle_autostart,
-                checked=lambda _item: _is_autostart_enabled(),
-            ),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("退出 CodexWeekly", self._on_quit),
+        item = pystray.MenuItem
+        menu = pystray.Menu
+        def card_action(action, value=None):
+            def invoke(_icon, _item):
+                self._show_window()
+                if self.display:
+                    self.display.commands.put((action, value))
+            return invoke
+
+        def selected(key, value):
+            return lambda _item: self.settings.get(key) == value
+
+        themes = menu(*(item(name, card_action("theme", key), checked=selected("cardTheme", key), radio=True)
+                        for key, name in THEMES.items()))
+        opacity = menu(*(item(f"{n}%", card_action("opacity", n/100), checked=selected("windowOpacity", n/100), radio=True)
+                         for n in range(60, 101, 10)))
+        return menu(
+            item("显示桌面卡片", self._on_show_window, default=True),
+            item("立即刷新", self._on_refresh),
+            item("用量分析", self._show_analysis),
+            item("每日历史", lambda: self._open_analysis(fragment="periodRows")),
+            menu.SEPARATOR,
+            item(lambda _: "切换到标准卡片" if self.settings.get("cardMode") == "mini" else "切换到 Mini 卡片",
+                 card_action("mode")),
+            item(lambda _: "标准卡片主题" if self.settings.get("cardMode") == "mini" else "主题", themes),
+            item("设置", menu(
+                item("置顶", card_action("topmost"), checked=selected("alwaysOnTop", True)),
+                item("登录时启动", self._on_toggle_autostart, checked=lambda _: _is_autostart_enabled()),
+                item("低额度提醒", self._on_toggle_notifications, checked=selected("notificationsEnabled", True)),
+                item("透明度", opacity),
+                item("Codex CLI 路径…", card_action("configure")),
+            )),
+            item("复制诊断", card_action("diagnostics")),
+            menu.SEPARATOR,
+            item("退出 CodexWeekly", self._on_quit),
         )
 
     def _on_show_window(self, _icon=None, _item=None):
@@ -1004,15 +1100,23 @@ class CodexWeeklyWindows:
             save_settings(self.settings)
         except OSError as exc:
             self.error = "外观设置保存失败：{}".format(exc)
+        self._update_tray()
 
-    def _on_card_change(self, theme, position):
+    def _on_card_change(self, theme, position, mode="standard", mini_position=None):
         self.settings["cardTheme"] = card_theme(theme)
         self.settings["cardPosition"] = card_position(position)
+        self.settings["cardMode"] = mode
+        self.settings["miniPosition"] = card_position(mini_position)
         try:
             save_settings(self.settings)
         except OSError as exc:
             self.data_error = "卡片设置保存失败：{}".format(exc)
             self._update_display()
+        self._update_tray()
+
+    def _on_fullscreen(self, hidden):
+        if self.icon and not self.stop_event.is_set():
+            self.icon.visible = not hidden
 
     def _card_options(self):
         return {"notificationsEnabled": bool(self.settings.get("notificationsEnabled")),
@@ -1033,6 +1137,9 @@ class CodexWeeklyWindows:
                 theme=self.settings.get("cardTheme", "storm"),
                 position=self.settings.get("cardPosition"),
                 on_card_change=self._on_card_change,
+                mode=self.settings.get("cardMode", "standard"),
+                mini_position=self.settings.get("miniPosition"),
+                on_fullscreen=self._on_fullscreen,
                 on_history=lambda: self._open_analysis(fragment="periodRows"),
                 on_notifications=self._on_toggle_notifications,
                 on_autostart=self._on_toggle_autostart,
@@ -1171,8 +1278,8 @@ class CodexWeeklyWindows:
                 raise RuntimeError("Codex CLI 未找到")
             with self.lock:
                 current_key = self.usage.get("accountKey") if self.usage else None
-            profile = self.history.profile(current_key) or {}
-            include_activity = self.history.is_record_due(attempt, current_key) or not profile.get("activity")
+            metadata = self.history.profile_metadata(current_key)
+            include_activity = self.history.is_record_due(attempt, current_key) or not metadata["hasActivity"]
             usage = read_weekly_usage(path, include_activity=include_activity, stop_event=self.stop_event)
         except Exception as exc:
             error = str(exc)
@@ -1183,11 +1290,11 @@ class CodexWeeklyWindows:
         if usage is not None:
             try:
                 key = usage.get("accountKey")
-                event_count=len((self.history.profile(key) or {}).get("resetEvents",{}))
+                event_count=self.history.profile_metadata(key)["resetEventCount"]
                 saved = self.history.record_usage(usage, refreshed_at)
                 if not saved:
                     self.history.observe_usage(usage,refreshed_at)
-                event_saved=len((self.history.profile(key) or {}).get("resetEvents",{}))!=event_count
+                event_saved=self.history.profile_metadata(key)["resetEventCount"]!=event_count
                 if (saved or event_saved) and self.history.analysis_path(key).exists():
                     self.history.write_analysis(key)
             except (OSError, ValueError) as exc:
@@ -1257,7 +1364,7 @@ class CodexWeeklyWindows:
                 usage=self.usage, error=self.error, last_refresh=self.last_refresh,
                 last_attempt=self.last_attempt, refreshing=self.refreshing,
                 notice=self.analysis_error or self.data_error,
-                collection_profile=self.history.profile(self.usage.get("accountKey") if self.usage else None),
+                collection_profile=self.history.profile_metadata(self.usage.get("accountKey") if self.usage else None),
             )
 
 

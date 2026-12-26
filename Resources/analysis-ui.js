@@ -10,8 +10,9 @@
   const el = (tag, content, cls) => { const node = document.createElement(tag); if (content != null) node.textContent = content; if (cls) node.className = cls; return node; };
   const state = {mode:'day', selected:null, periodPage:0, taskPage:0, samplePage:0, resetPage:0};
   const records = A.valid(D.activityHistoryStartedAt) ? D.workRecords : null;
+  const growths = A.samplingGrowthByDay(D,D.days.map(row=>row.date));
   D.days = D.days.map(row => {
-    const growth=A.samplingGrowth(D,row.date);
+    const growth=growths[row.date];
     return {...row,observedQuotaPoints:growth.points,quotaChanged:growth.incompatible};
   });
   const noteKey = 'CodexWeekly-notes:' + location.pathname;
