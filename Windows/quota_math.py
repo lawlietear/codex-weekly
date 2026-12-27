@@ -1,6 +1,8 @@
 """Quota mathematics mirrored by Resources/analysis-data.js; no file or account access."""
 import math
+from bisect import bisect_right
 from datetime import date, datetime, timedelta
+from itertools import chain
 
 WEEK = 604800
 DAILY_REFERENCE = 100 / 7
@@ -45,14 +47,17 @@ def quota_readings(data):
             dict(at=e["previousAt"], used=e.get("beforeUsed"), reset=e["previousResetAt"], duration=10080, limitId=e["limitId"]),
             dict(at=e["observedAt"], used=e.get("afterUsed"), reset=e["newResetAt"], duration=10080, limitId=e["limitId"])))
     unique = {}
-    rows = sum((data.get(k, []) for k in ("hourlySamples", "sessionQuotaSamples", "quotaBaselines", "recentQuotaSamples")), [])
-    for q in rows + [data.get("currentQuota")] + evidence:
-        if not isinstance(q, dict) or q.get("source") == "cached" or not all(number(q.get(k)) for k in ("at", "used", "reset")):
+    for q in chain(data.get("hourlySamples", []), data.get("sessionQuotaSamples", []),
+                   data.get("quotaBaselines", []), data.get("recentQuotaSamples", []),
+                   [data.get("currentQuota")], evidence):
+        if not isinstance(q, dict) or q.get("source") == "cached":
+            continue
+        if not number(q.get("at")) or not number(q.get("used")) or not number(q.get("reset")):
             continue
         if not 0 <= q["used"] <= 100 or q.get("duration") != 10080 or not isinstance(q.get("limitId"), str) or not q["reset"]-WEEK <= q["at"] < q["reset"]:
             continue
         unique[(q["limitId"], q["at"], q["reset"], q["used"])] = q
-    return sorted(unique.values(), key=lambda q: (q["at"], q["reset"]))
+    return sorted(unique.values(), key=lambda q: (q["at"], q["reset"], -q["used"], q["limitId"]))
 
 
 def is_quota_reset(previous, q, peak=None):
@@ -65,9 +70,12 @@ def is_quota_reset(previous, q, peak=None):
 
 def quota_cycles(data):
     cycles, active = [], {}
+    last = None
     for q in quota_readings(data):
         current = active.get(q["limitId"])
-        cycle = next((c for c in cycles if c["limitId"] == q["limitId"] and any(abs(r-q["reset"]) <= RESET_TOLERANCE for r in c["aliases"])), None)
+        repeated = last is not None and last["limitId"] == q["limitId"] and last["reset"] == q["reset"]
+        cycle = last if repeated else next((c for c in cycles if c["limitId"] == q["limitId"]
+                 and any(abs(r-q["reset"]) <= RESET_TOLERANCE for r in c["aliases"])), None)
         if cycle is not None and cycle is not current and q["at"] > current["firstAt"]+RESET_TOLERANCE:
             continue
         if cycle is None:
@@ -80,12 +88,12 @@ def quota_cycles(data):
                 active[q["limitId"]] = cycle
             else:
                 cycle = current
-        if q["reset"] not in cycle["aliases"]:
+        if not repeated and q["reset"] not in cycle["aliases"]:
             cycle["aliases"].append(q["reset"])
         cycle["samples"].append(q)
         cycle["peak"] = max(cycle["peak"], q["used"])
-        if q["at"] >= cycle["last"]["at"]:
-            cycle.update(last=q, reset=q["reset"])
+        cycle["last"], cycle["reset"] = q, q["reset"]
+        last = cycle
     return cycles
 
 
@@ -93,53 +101,91 @@ def _bounds(start, end):
     return datetime.fromisoformat(start).timestamp(), datetime.combine(date.fromisoformat(end)+timedelta(days=1), datetime.min.time()).timestamp()
 
 
-def cumulative_quota(data, start, end):
+def cumulative_quota(data, start, end, *, cycles=None):
     begin, finish = _bounds(start, end)
     points, known, kinds = 0, False, set()
-    for cycle in quota_cycles(data):
-        rows = [q for q in cycle["samples"] if begin <= q["at"] < finish]
-        if not rows:
+    if cycles is None:
+        cycles = quota_cycles(data)
+    for cycle in cycles:
+        if cycle["last"]["at"] < begin or cycle["firstAt"] >= finish:
+            continue
+        peak = baseline = 0
+        first_at = last_at = None
+        for q in cycle["samples"]:
+            if q["at"] >= finish:
+                break
+            peak = max(peak, q["used"])
+            if q["at"] < begin:
+                continue
+            if first_at is None:
+                first_at = q["at"]
+            if q["at"] == first_at:
+                baseline = peak
+            last_at = q["at"]
+        if first_at is None:
             continue
         kinds.add(cycle["limitId"])
-        peak = max(q["used"] for q in rows)
         if begin <= cycle["start"] < finish:
             points += peak
             known = True
-        elif len(rows) > 1:
-            points += max(0, peak-rows[0]["used"])
+        elif last_at > first_at:
+            points += peak - baseline
             known = True
     return dict(points=None if len(kinds)>1 or not known else points, partial=True, incompatible=len(kinds)>1)
 
 
 def sampling_growth(data, day, *, cycles=None):
-    begin, finish = _bounds(day, day)
-    windows = {(q.get("limitId"),q.get("duration")) for q in data.get("hourlySamples",[]) if isinstance(q,dict) and number(q.get("at")) and begin<=q["at"]<finish and number(q.get("used")) and 0<=q["used"]<=100}
-    points, count, kinds = 0, 0, set()
+    return sampling_growth_by_day(data, [day], cycles=cycles)[day]
+
+
+def sampling_growth_by_day(data, days, *, cycles=None):
+    results = {day: dict(points=None, partial=True, incompatible=False) for day in days}
+    # Convert each local midnight once. This also handles nonconsecutive days
+    # and daylight saving changes without assuming a day lasts 86,400 seconds.
+    dates = {date.fromisoformat(day) for day in results}
+    boundaries = sorted(dates | {day + timedelta(days=1) for day in dates})
+    starts = [datetime.combine(day, datetime.min.time()).timestamp() for day in boundaries]
+    labels = [day.isoformat() if day in dates else None for day in boundaries]
+
+    def day_at(at):
+        index = bisect_right(starts, at) - 1
+        return labels[index] if index >= 0 else None
+
+    windows = {}
+    for q in data.get("hourlySamples", []):
+        if not isinstance(q, dict) or q.get("source") == "cached" or not number(q.get("at")) or not number(q.get("used")) or not 0 <= q["used"] <= 100:
+            continue
+        day = day_at(q["at"])
+        if day not in results:
+            continue
+        window = (q.get("limitId"), q.get("duration"))
+        if windows.setdefault(day, window) != window:
+            results[day]["incompatible"] = True
     if cycles is None:
         cycles = quota_cycles({"hourlySamples": data.get("hourlySamples", [])})
     for cycle in cycles:
-        rows = [q for q in cycle["samples"] if begin <= q["at"] < finish]
-        if not rows:
-            continue
-        kinds.add(cycle["limitId"])
-        peak = max(q["used"] for q in rows)
-        points += peak if count and cycle["start"] >= begin else max(0, peak-rows[0]["used"])
-        count += len(rows)
-    incompatible = len(kinds)>1 or len(windows)>1
-    return dict(points=None if incompatible or not count else points, partial=True, incompatible=incompatible)
+        peak, previous_day = 0, None
+        started = day_at(cycle["start"])
+        for q in cycle["samples"]:
+            day = day_at(q["at"])
+            row = results.get(day)
+            if row is not None and not row["incompatible"]:
+                if day == previous_day or (row["points"] is not None and started == day):
+                    row["points"] += max(0, q["used"] - peak)
+                elif row["points"] is None:
+                    row["points"] = 0
+            previous_day = day
+            peak = max(peak, q["used"])
+    return results
 
 
-def sampling_growth_by_day(data, days):
-    cycles = quota_cycles({"hourlySamples": data.get("hourlySamples", [])})
-    return {day: sampling_growth(data, day, cycles=cycles) for day in days}
-
-
-def daily_quota_status(data, quota, day=None):
+def daily_quota_status(data, quota, day=None, *, cycles=None):
     day = day or data["today"]
     partial = dict(kind="partial", label="今日用量：部分记录", value=None, detail="缺少零点附近读数或连续记录，不能计算完整今日用量。")
-    if not quota or quota.get("source") == "cached" or not number(quota.get("at")) or not number(quota.get("used")) or datetime.fromtimestamp(quota["at"]).strftime("%Y-%m-%d") != day:
+    if not quota or quota.get("source") == "cached" or not number(quota.get("at")) or not number(quota.get("used")) or not 0 <= quota["used"] <= 100 or datetime.fromtimestamp(quota["at"]).strftime("%Y-%m-%d") != day:
         return partial
-    cycles = quota_cycles({**data, "currentQuota": quota})
+    if cycles is None:
+        cycles = quota_cycles({**data, "currentQuota": quota})
     cycle = next((c for c in cycles if c["limitId"] == quota.get("limitId") and any(q["at"] == quota["at"] and q["reset"] == quota.get("reset") for q in c["samples"])), None)
     start = cycle["start"] if cycle else quota["reset"]-quota["duration"]*60 if number(quota.get("reset")) and number(quota.get("duration")) else None
     if number(start) and start <= quota["at"] < quota["reset"] and datetime.fromtimestamp(start).strftime("%Y-%m-%d") == day:
@@ -175,8 +221,12 @@ def reset_history(data):
         previous[cycle["limitId"]] = cycle
         if not p:
             continue
-        candidates = sorted((q for q in p["samples"] if q["at"] < cycle["start"]), key=lambda q: (-q["used"], -q["at"]))
-        before = candidates[0] if candidates else None
+        before = None
+        for q in p["samples"]:
+            if q["at"] >= cycle["start"]:
+                break
+            if before is None or q["used"] >= before["used"]:
+                before = q
         prior_reset = before["reset"] if before else p["reset"]
         delta = cycle["start"]-p["start"]
         days = delta/86400
@@ -196,16 +246,20 @@ def quota_game_status(data, quota, timestamp):
     game = dict(threshold=DAILY_REFERENCE, dailyValue=None, dailyGap=None, dailyKind="partial", dailyLevel="unknown", dailyText="今日记录不全，暂不比较",
                 delayDays=None, restoredPoints=None, costPoints=None, netPoints=None, originalResetAt=None, hypotheticalResetAt=None,
                 modelLevel="unknown", modelText="如果现在重置：等待数据")
-    if not quota or not number(quota.get("at")) or not number(quota.get("used")) or quota.get("source")=="cached" or not 0 <= timestamp-quota["at"] <= 3900:
+    if (not quota or not number(quota.get("at")) or not number(quota.get("used"))
+            or not 0 <= quota["used"] <= 100 or quota.get("source") == "cached"
+            or not 0 <= timestamp-quota["at"] <= 3900
+            or (number(quota.get("reset")) and 0 < quota["reset"] <= timestamp)):
         game["dailyText"]="数据未更新，暂不比较"
         return game
     if quota.get("duration") != 10080:
         game["dailyText"]="每日参照仅用于周额度"
         return game
-    daily = daily_quota_status(data, quota)
+    cycles = quota_cycles({**data, "currentQuota": quota})
+    daily = daily_quota_status(data, quota, cycles=cycles)
     value, kind = daily["value"], daily["kind"]
     if not number(value):
-        lower = cumulative_quota({**data,"currentQuota":quota}, data["today"], data["today"])
+        lower = cumulative_quota(data, data["today"], data["today"], cycles=cycles)
         if number(lower["points"]) and lower["points"] >= DAILY_REFERENCE:
             value, kind = lower["points"], "lower_bound"
     if number(value):
@@ -221,5 +275,5 @@ def quota_game_status(data, quota, timestamp):
             net=quota["used"]-cost
             game.update(delayDays=delay,restoredPoints=quota["used"],costPoints=cost,netPoints=net,originalResetAt=quota["reset"],hypotheticalResetAt=next_reset,
                         modelLevel="even" if abs(net)<0.005 else "gain" if net>0 else "loss",
-                        modelText="如果现在重置，相当于{} {:.2f}%".format("多用" if net>=0 else "少用",0 if abs(net)<0.005 else abs(net)))
+                        modelText="如果现在重置，基本持平" if abs(net)<0.005 else "如果现在重置，相当于{} {:.2f}%".format("多用" if net>=0 else "少用",abs(net)))
     return game

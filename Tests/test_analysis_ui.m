@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import "../Sources/Analysis.h"
 
 @interface UIProbe : NSObject <WKNavigationDelegate>
 @property(nonatomic) BOOL loaded;
@@ -32,8 +33,20 @@ static void Snapshot(WKWebView *view, NSString *path) {
 }
 int main(int argc,const char *argv[]) {
     @autoreleasepool {
-        if (argc != 3) return 2; [NSApplication sharedApplication];
+        if (argc != 3 && argc != 5) return 2; [NSApplication sharedApplication];
         NSString *report = [NSString stringWithUTF8String:argv[1]], *output = [NSString stringWithUTF8String:argv[2]];
+        // The default frozen file supplies data only. An explicit HTML path is tested as exported.
+        if (argc == 5) {
+            NSString *snapshot=[NSString stringWithContentsOfFile:report encoding:NSUTF8StringEncoding error:nil];
+            NSRange marker=[snapshot rangeOfString:@"<script type=\"application/json\" id=\"usage-data\">"];
+            Check(snapshot && marker.location!=NSNotFound,@"default snapshot provides an embedded payload");
+            NSRange end=[snapshot rangeOfString:@"</script>" options:0 range:NSMakeRange(NSMaxRange(marker),snapshot.length-NSMaxRange(marker))];
+            Check(end.location!=NSNotFound,@"embedded payload is complete");
+            NSString *json=[snapshot substringWithRange:NSMakeRange(NSMaxRange(marker),end.location-NSMaxRange(marker))];
+            NSDictionary *payload=[NSJSONSerialization JSONObjectWithData:[json dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            report=@(argv[4]);
+            Check([payload isKindOfClass:NSDictionary.class] && CWWriteAnalysisSnapshot(payload,@(argv[3]),report,nil),@"current resources render frozen data without modifying the source report");
+        }
         [NSFileManager.defaultManager createDirectoryAtPath:output withIntermediateDirectories:YES attributes:nil error:nil];
         NSWindow *host = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,1400,950) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
@@ -63,16 +76,16 @@ int main(int argc,const char *argv[]) {
         Evaluate(view,@"window.__gameURL=URL.createObjectURL; window.__gameClick=HTMLAnchorElement.prototype.click; URL.createObjectURL=b=>{window.__gameBlob=b;return 'blob:game-test'};HTMLAnchorElement.prototype.click=function(){window.__gameDownload=this.download};document.querySelector('#downloadGame').click();window.__gameBlob.text().then(t=>window.__gameSVG=t); true");
         Until(^BOOL { return [Evaluate(view,@"typeof window.__gameSVG==='string'") boolValue]; });
         Check([Evaluate(view,@"window.__gameDownload.endsWith('.svg') && !new DOMParser().parseFromString(window.__gameSVG,'image/svg+xml').querySelector('parsererror') && !['<script','usage-data','PRIVATE_PATH','PRIVATE_TITLE','codex://'].some(s=>window.__gameSVG.includes(s))") boolValue],@"download is a standalone valid SVG without task data or scripts");
-        NSString *gameSVG = Evaluate(view,@"window.__gameSVG"), *gamePath=[report.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"quota-supply.svg"];
+        NSString *gameSVG = Evaluate(view,@"window.__gameSVG"), *gamePath=[output stringByAppendingPathComponent:@"quota-supply.svg"];
         [gameSVG writeToFile:gamePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         Evaluate(view,@"URL.createObjectURL=window.__gameURL;HTMLAnchorElement.prototype.click=window.__gameClick;document.querySelector('header').scrollIntoView(); true");
 
         Check([Evaluate(view,@"document.querySelector('[data-mode=week]').click(); document.querySelector('#chartTitle').textContent === '每周 token 趋势'") boolValue],@"weekly tab updates chart and table");
-        Check([Evaluate(view,@"document.querySelector('[data-mode=month]').click(); document.querySelector('#range').value='all'; document.querySelector('#range').dispatchEvent(new Event('change')); document.querySelector('#chartTitle').textContent === '每月 token 趋势' && document.querySelectorAll('#chart rect').length === 6") boolValue],@"monthly view includes all six calendar months in actual history");
+        Check([Evaluate(view,@"document.querySelector('[data-mode=month]').click(); document.querySelector('#range').value='all'; document.querySelector('#range').dispatchEvent(new Event('change')); (()=>{const index=s=>Number(s.slice(0,4))*12+Number(s.slice(5,7));return document.querySelector('#chartTitle').textContent==='每月 token 趋势' && document.querySelectorAll('#chart rect').length===index(document.querySelector('#end').value)-index(document.querySelector('#start').value)+1})()") boolValue],@"monthly view includes every calendar month in the selected history");
         Check([Evaluate(view,@"document.querySelector('#search').value='__no_matching_task_zz__'; document.querySelector('#search').dispatchEvent(new Event('input')); document.querySelectorAll('.task').length === 0 && document.querySelector('#tasks').textContent.includes('没有匹配')") boolValue],@"work search handles an empty result");
-        Check([Evaluate(view,@"document.querySelector('#start').value='2026-12-01'; document.querySelector('#start').dispatchEvent(new Event('change')); !document.querySelector('#rangeError').hidden && document.querySelector('#export').disabled") boolValue],@"invalid date range blocks exporting misleading old totals");
+        Check([Evaluate(view,@"document.querySelector('#start').value=CWAnalysis.addDays(document.querySelector('#end').value,1); document.querySelector('#start').dispatchEvent(new Event('change')); !document.querySelector('#rangeError').hidden && document.querySelector('#export').disabled && document.querySelector('#openReport').disabled") boolValue],@"invalid date range blocks exporting misleading old totals");
         Evaluate(view,@"document.querySelector('#search').value=''; document.querySelector('#search').dispatchEvent(new Event('input')); document.querySelector('[data-mode=day]').click(); document.querySelector('#range').value='30'; document.querySelector('#range').dispatchEvent(new Event('change'));");
-        Check([Evaluate(view,@"document.querySelector('#chart rect').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})); !document.querySelector('#clearSelection').hidden") boolValue],@"chart supports keyboard drill-down");
+        Check([Evaluate(view,@"(()=>{const b=document.querySelector('#chart rect');b.focus();b.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));return !document.querySelector('#clearSelection').hidden && b.isConnected && document.activeElement===b && b.getAttribute('aria-pressed')==='true'})()") boolValue],@"keyboard drill-down preserves focus on the selected bar");
         Evaluate(view,@"document.querySelector('#clearSelection').click()");
         [host setContentSize:NSMakeSize(390,900)];
         // Allow WebKit to perform its own layout; no desktop UI or screen capture is involved.
@@ -106,9 +119,10 @@ int main(int argc,const char *argv[]) {
         NSString *source = [NSString stringWithContentsOfFile:report encoding:NSUTF8StringEncoding error:nil];
         NSRange jsonStart = [source rangeOfString:@"<script type=\"application/json\" id=\"usage-data\">"];
         NSRange jsonEnd = [source rangeOfString:@"</script>" options:0 range:NSMakeRange(NSMaxRange(jsonStart),source.length-NSMaxRange(jsonStart))];
-        NSString *today = @"2026-10-13"; NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        NSString *today = @"2026-10-13";
+        NSDateFormatter *ledgerDates=[NSDateFormatter new]; ledgerDates.locale=[NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; ledgerDates.dateFormat=@"yyyy-MM-dd HH:mm:ss";
+        NSTimeInterval now=[ledgerDates dateFromString:[today stringByAppendingString:@" 12:00:00"]].timeIntervalSince1970;
         fixture[@"today"] = today; fixture[@"generatedAt"] = @(now); fixture[@"lastSavedAt"] = @(now-4800); fixture[@"tokensCheckedAt"] = @(now-4800); fixture[@"activityHistoryStartedAt"] = @(now-86400);
-        NSDateFormatter *ledgerDates=[NSDateFormatter new]; ledgerDates.dateFormat=@"yyyy-MM-dd HH:mm:ss";
         double ledgerFixtureAt=[ledgerDates dateFromString:[today stringByAppendingString:@" 10:00:00"]].timeIntervalSince1970;
         fixture[@"resetEvents"] = @[
             @{@"id":@"first",@"at":@(ledgerFixtureAt),@"observedAt":@(ledgerFixtureAt+300),@"afterUsed":@2,@"date":today,@"limitId":@"codex",@"kind":@"early",@"beforeUsed":@90,@"elapsedDays":@1,@"netPoints":@(90-100.0/7),@"netUpper":@(100-100.0/7)},
@@ -139,6 +153,7 @@ int main(int argc,const char *argv[]) {
         fixture[@"workRecords"] = work; fixture[@"activity"] = @{@"threads":work,@"updatedAt":@(now)};
         NSString *json = [[[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:fixture options:0 error:nil] encoding:NSUTF8StringEncoding] stringByReplacingOccurrencesOfString:@"<" withString:@"\\u003c"];
         NSString *fixtureHTML = [source stringByReplacingCharactersInRange:NSMakeRange(NSMaxRange(jsonStart),jsonEnd.location-NSMaxRange(jsonStart)) withString:json];
+        fixtureHTML=[fixtureHTML stringByReplacingOccurrencesOfString:@"Date.now()/1000" withString:[fixture[@"generatedAt"] description]];
         probe.loaded = NO; probe.error=nil; [host setContentSize:NSMakeSize(1400,950)]; [view loadHTMLString:fixtureHTML baseURL:url]; Until(^BOOL { return probe.loaded; });
         Check([Evaluate(view,@"document.querySelector('#weekResetNet').textContent==='未知' && document.querySelector('#monthResetNet').textContent==='已记录多用 65.71%' && document.querySelector('#weekResetNote').textContent.includes('1 次无法估算') && document.querySelector('#weekResetNote').textContent.includes('最后几分钟可能漏计') && document.querySelectorAll('#resetRows tr').length===3 && document.querySelector('#resetRows').textContent.includes('记录中断，未知')") boolValue],@"reset ledger rebuilds single-value weekly and monthly totals from positive, negative and unknown events");
         Check([Evaluate(view,@"document.querySelector('#weekExcess').textContent==='差额下限 −18.57%' && document.querySelector('#weekExcessNote').textContent.includes('2 天 × (100÷7)% = 28.57%') && document.querySelector('#weekExcessNote').textContent.includes('是否实际少用未知')") boolValue],@"partial negative cumulative difference is labeled as a lower bound rather than a confirmed loss");
@@ -153,13 +168,24 @@ int main(int argc,const char *argv[]) {
         Check([Evaluate(view,@"document.querySelector('#samplingStatus').textContent.includes('80') && document.querySelector('#tokenThrough').textContent !== '尚未返回' && document.querySelector('#insights').textContent.includes('不完整')") boolValue],@"save age, token-through date and incomplete comparisons render distinctly");
         Check([Evaluate(view,@"document.querySelector('#usedQuota').textContent==='31%' && document.querySelector('#remainingQuota').textContent==='69%' && document.querySelector('#remainingLabel').textContent.includes('当前剩余')") boolValue],@"fresh quota overrides older saved snapshots without changing sample totals");
         Check([Evaluate(view,@"document.querySelector('#dailyQuotaLabel').textContent.includes('部分记录') && document.querySelector('#dailyQuota').textContent.includes('无法计算')") boolValue],@"missing midnight baseline displays partial records rather than today usage");
-        Check([Evaluate(view,@"document.querySelector('#search').value='PRIVATE_TITLE_earlier'; document.querySelector('#search').dispatchEvent(new Event('input')); document.querySelectorAll('.task').length === 1") boolValue],@"an earlier daily observation remains searchable after later task updates");
+        Check([Evaluate(view,@"document.querySelector('[data-mode=week]').click();document.querySelector('#periodRows tr button').textContent==='2026-10-12 至 2026-10-13' && !document.querySelector('#partialLegend').hidden && document.querySelector('#chart rect:last-of-type').classList.contains('partial')") boolValue],@"partial week shows the two actual days and distinguishes partial token coverage");
+        Evaluate(view,@"document.querySelector('#chartTitle').scrollIntoView({block:'start'});true");
+        Snapshot(view,[output stringByAppendingPathComponent:@"comparison.png"]);
+        Evaluate(view,@"window.__csvURL=URL.createObjectURL;window.__csvClick=HTMLAnchorElement.prototype.click;URL.createObjectURL=b=>{b.text().then(s=>window.__csv=s);return 'blob:csv'};HTMLAnchorElement.prototype.click=function(){window.__csvName=this.download};document.querySelector('#export').click();true");
+        Until(^BOOL { return [Evaluate(view,@"typeof window.__csv==='string'") boolValue]; });
+        Check([Evaluate(view,@"(()=>{const lines=window.__csv.split('\\r\\n');return lines.at(-1)==='2026-10-12,2026-10-13,4000,1,2,10,' && window.__csvName.includes('week') && !window.__csv.includes('PRIVATE')})()") boolValue],@"CSV uses the visible partial period and keeps missing sample growth blank");
+        Evaluate(view,@"URL.createObjectURL=window.__csvURL;HTMLAnchorElement.prototype.click=window.__csvClick;document.querySelector('#highDays button').click();true");
+        Check([Evaluate(view,@"document.querySelector('#selectionText').textContent.includes('2026-10-12') && document.querySelectorAll('#tasks .task').length===1 && document.querySelector('#tasks').textContent.includes('PRIVATE_TITLE_earlier')") boolValue],@"a high-use date selects just that day even on a weekly chart");
+        Evaluate(view,@"document.querySelector('#openReport').click();document.querySelector('#reportMode').value='range';document.querySelector('#reportMode').dispatchEvent(new Event('change'));true");
+        Check([Evaluate(view,@"document.querySelector('#reportDate').disabled && document.querySelectorAll('#reportPreview tbody tr').length===1 && document.querySelectorAll('#reportPreview .task').length===1 && document.querySelector('#reportPreview').textContent.includes('没有可用的额度快照')") boolValue],@"range report follows drill-down without importing a later quota snapshot");
+        Evaluate(view,@"document.querySelector('#closeReport').click();document.querySelector('#reportMode').value='week';document.querySelector('#clearSelection').click();document.querySelector('[data-mode=day]').click();true");
+        Check([Evaluate(view,@"document.querySelector('#search').value='PRIVATE_TITLE_earlier'; document.querySelector('#search').dispatchEvent(new Event('input')); document.querySelectorAll('#tasks .task').length === 1") boolValue],@"an earlier daily observation remains searchable after later task updates");
         Check([Evaluate(view,@"document.querySelector('.task a').getAttribute('href') === 'codex://threads/THREAD_PRIVATE_unique'") boolValue],@"work details offer a local Codex link to the original task");
         Evaluate(view,@"document.querySelector('#search').value=''; document.querySelector('#search').dispatchEvent(new Event('input')); var memo=document.querySelector('.task textarea'); memo.value='PRIVATE_NOTE <script>alert(1)</script>'; memo.dispatchEvent(new Event('input')); document.querySelector('#openReport').click();");
         Check([Evaluate(view,@"document.querySelector('#reportDialog').open && document.querySelectorAll('#reportPreview .task').length === 14 && document.querySelectorAll('#tasks .task').length === 10") boolValue],@"weekly report includes all daily records beyond the current page");
         Evaluate(view,@"window.__cwReport=null; URL.createObjectURL=b=>{window.__cwBlob=b; return 'blob:fixture'}; HTMLAnchorElement.prototype.click=function(){window.__cwDownload=this.download}; document.querySelector('#downloadReport').click(); window.__cwBlob.text().then(t=>window.__cwReport=t); true");
         Until(^BOOL { return [Evaluate(view,@"typeof window.__cwReport === 'string'") boolValue]; });
-        Check([Evaluate(view,@"!['PRIVATE_TITLE','PRIVATE_PATH','PRIVATE_PROJECT','PRIVATE_NOTE','THREAD_PRIVATE','9,182,345,678','usage-data','<script'].some(s=>window.__cwReport.includes(s)) && window.__cwDownload.endsWith('.html')") boolValue],@"default HTML report contains no hidden raw payload, identifiers or private notes");
+        Check([Evaluate(view,@"!['PRIVATE_TITLE','PRIVATE_PATH','PRIVATE_PROJECT','PRIVATE_NOTE','THREAD_PRIVATE','9,182,345,678','usage-data','<script','data:image/'].some(s=>window.__cwReport.includes(s)) && window.__cwDownload.endsWith('.html')") boolValue],@"default HTML report contains no hidden raw payload, identifiers, private notes or unused cover");
         Snapshot(view,[output stringByAppendingPathComponent:@"report-preview.png"]);
         Evaluate(view,@"document.querySelector('#includeNotes').checked=true; document.querySelector('#includeNotes').dispatchEvent(new Event('change')); window.__cwReport=null; document.querySelector('#downloadReport').click(); window.__cwBlob.text().then(t=>window.__cwReport=t); true");
         Until(^BOOL { return [Evaluate(view,@"typeof window.__cwReport === 'string'") boolValue]; });
@@ -208,9 +234,12 @@ int main(int argc,const char *argv[]) {
         fixture[@"currentQuota"] = @{@"at":@(dayStart+3900),@"date":today,@"used":@18,@"duration":@10080,@"reset":@(dayStart+3900+2*86400),@"source":@"refresh",@"limitId":@"codex"};
         json = [[[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:fixture options:0 error:nil] encoding:NSUTF8StringEncoding] stringByReplacingOccurrencesOfString:@"<" withString:@"\\u003c"];
         fixtureHTML = [source stringByReplacingCharactersInRange:NSMakeRange(NSMaxRange(jsonStart),jsonEnd.location-NSMaxRange(jsonStart)) withString:json];
-        fixtureHTML=[fixtureHTML stringByReplacingOccurrencesOfString:@"Date.now()/1000" withString:[fixture[@"generatedAt"] description]]; probe.loaded=NO; [host setContentSize:NSMakeSize(900,950)]; [view loadHTMLString:fixtureHTML baseURL:url]; Until(^BOOL { return probe.loaded; });
+        fixtureHTML=[fixtureHTML stringByReplacingOccurrencesOfString:@"Date.now()/1000" withString:[NSString stringWithFormat:@"(window.__cwClock ?? %@)",fixture[@"generatedAt"]]]; probe.loaded=NO; [host setContentSize:NSMakeSize(900,950)]; [view loadHTMLString:fixtureHTML baseURL:url]; Until(^BOOL { return probe.loaded; });
         Check([Evaluate(view,@"document.querySelector('#gameDaily').textContent.includes('超过每日参照') && document.querySelector('#gameSvgHeadline').textContent.includes('少用') && document.querySelector('#gameSvgNet').textContent==='53.43%' && window.__cwErrors.length===0") boolValue],@"daily surplus can coexist with a negative cycle estimate in the real SVG UI");
         Evaluate(view,@"document.querySelector('#quota-game').scrollIntoView({block:'start'})"); Snapshot(view,[output stringByAppendingPathComponent:@"quota-game-negative.png"]);
+        Evaluate(view,@"window.__cwClock=JSON.parse(document.querySelector('#usage-data').textContent).generatedAt+3901; URL.createObjectURL=b=>{b.text().then(t=>window.__expiredSVG=t);return 'blob:expired'};HTMLAnchorElement.prototype.click=function(){};document.querySelector('#downloadGame').click();true");
+        Until(^BOOL { return [Evaluate(view,@"typeof window.__expiredSVG==='string'") boolValue]; });
+        Check([Evaluate(view,@"document.querySelector('#remainingLabel').textContent.includes('已过期') && document.querySelector('#gameDaily').textContent.includes('已过期') && window.__expiredSVG.includes('已过期') && !window.__expiredSVG.includes('53.43%')") boolValue],@"exporting after expiry clears the obsolete estimate from both the page and the SVG");
         fixture[@"currentQuota"] = @{@"at":@(dayStart+3900),@"date":today,@"used":@18,@"duration":@10080,@"reset":@(dayStart+3900+2*86400),@"source":@"cached",@"limitId":@"codex"};
         json = [[[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:fixture options:0 error:nil] encoding:NSUTF8StringEncoding] stringByReplacingOccurrencesOfString:@"<" withString:@"\\u003c"];
         fixtureHTML = [source stringByReplacingCharactersInRange:NSMakeRange(NSMaxRange(jsonStart),jsonEnd.location-NSMaxRange(jsonStart)) withString:json];

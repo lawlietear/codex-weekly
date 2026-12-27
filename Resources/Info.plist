@@ -13,9 +13,9 @@
     <key>CFBundleIconFile</key>
     <string>StormGPTPlainIcon</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.6.9</string>
+    <string>2.6.10</string>
     <key>CFBundleVersion</key>
-    <string>28</string>
+    <string>29</string>
     <key>CFBundleURLTypes</key><array><dict>
         <key>CFBundleURLName</key><string>local.codexweekly.card</string>
         <key>CFBundleURLSchemes</key><array><string>codexweekly</string></array>

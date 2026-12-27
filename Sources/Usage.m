@@ -42,9 +42,20 @@ NSDictionary *CWParseLimits(NSDictionary *result, NSError **error) {
     if (windows.count > 1) usage[@"short"] = windows.firstObject;
     return usage;
 }
+static NSDateFormatter *CWDayFormatter(void) {
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [NSDateFormatter new];
+        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        formatter.timeZone = NSTimeZone.localTimeZone;
+        formatter.dateFormat = @"yyyy-MM-dd";
+        formatter.lenient = NO;
+    });
+    return formatter;
+}
 NSString *CWDateKey(NSDate *date) {
-    NSDateFormatter *f = [NSDateFormatter new]; f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; f.dateFormat = @"yyyy-MM-dd";
-    return [f stringFromDate:date];
+    return [CWDayFormatter() stringFromDate:date];
 }
 NSString *CWResetText(id timestamp, NSDate *now) {
     if (!CWNumber(timestamp) || [timestamp doubleValue] <= 0) return @"重置时间未知";
@@ -143,7 +154,7 @@ NSString *CWAccountKey(NSDictionary *account) {
     };
     NSMutableDictionary *result;
     @try {
-        if (request(@1,@"initialize",@{@"clientInfo":@{@"name":@"CodexWeekly",@"version":@"2.6.9"}},error)) {
+        if (request(@1,@"initialize",@{@"clientInfo":@{@"name":@"CodexWeekly",@"version":@"2.6.10"}},error)) {
             send(@{@"method":@"initialized"});
             NSError *limitsError = nil;
             NSDictionary *limits = request(@3,@"account/rateLimits/read",nil,&limitsError);
@@ -187,15 +198,15 @@ NSString *CWAccountKey(NSDictionary *account) {
                                 if (![thread isKindOfClass:NSDictionary.class] || ![thread[@"id"] isKindOfClass:NSString.class] || !CWNumber(thread[@"updatedAt"])) continue;
                                 if ([thread[@"updatedAt"] doubleValue] < cutoff) { pastCutoff = YES; continue; }
                                 if ([ids containsObject:thread[@"id"]]) continue;
+                                if (threads.count == 1000) { truncated = YES; break; }
                                 [ids addObject:thread[@"id"]];
                                 NSString *title = [thread[@"name"] isKindOfClass:NSString.class] && [thread[@"name"] length] ? thread[@"name"] : @"未命名任务";
                                 NSString *cwd = [thread[@"cwd"] isKindOfClass:NSString.class] ? thread[@"cwd"] : @"";
                                 [threads addObject:@{@"id":thread[@"id"],@"title":title,@"project":cwd.lastPathComponent.length ? cwd.lastPathComponent : @"无项目",@"cwd":cwd,@"updatedAt":thread[@"updatedAt"],@"updatedDay":CWDateKey([NSDate dateWithTimeIntervalSince1970:[thread[@"updatedAt"] doubleValue]]),@"archived":archived}];
                             }
                             cursor = [page[@"nextCursor"] isKindOfClass:NSString.class] ? page[@"nextCursor"] : nil;
-                            if (pastCutoff) break;
-                            if (threads.count >= 1000) { truncated = YES; break; }
-                        } while (cursor && !self.cancelled);
+                            if (pastCutoff || truncated) break;
+                        } while (cursor.length && !self.cancelled);
                         if (activityError || truncated || self.cancelled) break;
                     }
                     if (activityError) result[@"activityError"] = activityError.localizedDescription;
@@ -218,7 +229,8 @@ NSString *CWAccountKey(NSDictionary *account) {
 
 @interface UsageHistory ()
 @property(nonatomic, readwrite) NSString *path;
-@property(nonatomic) NSMutableDictionary *storage;
+// A single writer publishes a complete snapshot only after the atomic file write.
+@property(atomic) NSMutableDictionary *storage;
 @property(nonatomic) NSError *loadError;
 @end
 static NSDictionary *CWQuotaData(NSDictionary *profile, NSDictionary *quota, NSDate *now) {
@@ -235,18 +247,22 @@ static NSDictionary *CWQuotaData(NSDictionary *profile, NSDictionary *quota, NSD
     return data;
 }
 static id CWQuotaCalculation(NSString *name, NSArray *arguments) {
-    static JSContext *context; static NSObject *lock; static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        lock=[NSObject new]; context=[JSContext new];
+    // The small card estimate must not wait for a background ledger rebuild.
+    static JSContext *contexts[2];
+    static dispatch_once_t once[2];
+    NSUInteger index = NSThread.isMainThread ? 0 : 1;
+    dispatch_once(&once[index], ^{
+        contexts[index]=[JSContext new];
         NSString *path=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"analysis-data.js"];
 #ifndef CW_BUNDLED_APP
         // Standalone tests and command-line probes run outside the app bundle.
         if (![NSFileManager.defaultManager fileExistsAtPath:path]) path=[[@(__FILE__).stringByDeletingLastPathComponent stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Resources/analysis-data.js"];
 #endif
         NSString *source=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
-        if (source) [context evaluateScript:[source stringByAppendingString:@"\nthis.CWQuotaMath=CWAnalysis;"]];
+        if (source) [contexts[index] evaluateScript:[source stringByAppendingString:@"\nthis.CWQuotaMath=CWAnalysis;"]];
     });
-    @synchronized(lock) {
+    JSContext *context=contexts[index];
+    @synchronized(context) {
         context.exception=nil;
         JSValue *value=[context[@"CWQuotaMath"][name] callWithArguments:arguments];
         return context.exception ? nil : [value toObject];
@@ -443,8 +459,7 @@ NSDictionary *CWQuotaGameStatus(NSDictionary *profile, NSDictionary *quota, NSDa
         for (id bucket in tokens[@"dailyUsageBuckets"]) {
             if (![bucket isKindOfClass:NSDictionary.class] || ![bucket[@"startDate"] isKindOfClass:NSString.class] || !CWNumber(bucket[@"tokens"])) continue;
             NSString *tokenDay = bucket[@"startDate"];
-            NSDateFormatter *f = [NSDateFormatter new]; f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; f.dateFormat = @"yyyy-MM-dd"; f.lenient = NO;
-            NSDate *parsed = [f dateFromString:tokenDay]; if (!parsed || ![CWDateKey(parsed) isEqual:tokenDay] || [bucket[@"tokens"] doubleValue] < 0) continue;
+            NSDate *parsed = [CWDayFormatter() dateFromString:tokenDay]; if (!parsed || ![CWDateKey(parsed) isEqual:tokenDay] || [bucket[@"tokens"] doubleValue] < 0) continue;
             NSMutableDictionary *target = days[tokenDay];
             if (!target) { target = [@{@"date":tokenDay} mutableCopy]; days[tokenDay] = target; }
             target[@"tokens"] = bucket[@"tokens"]; target[@"tokensUpdatedAt"] = @(date.timeIntervalSince1970);

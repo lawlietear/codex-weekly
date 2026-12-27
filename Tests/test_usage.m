@@ -5,6 +5,15 @@
 #import <JavaScriptCore/JavaScriptCore.h>
 
 static NSUInteger passed = 0;
+@interface RefreshHistory : UsageHistory
+@property(atomic) BOOL savedOnWorker;
+@end
+@implementation RefreshHistory
+- (BOOL)recordUsage:(NSDictionary *)usage at:(NSDate *)date error:(NSError **)error {
+    self.savedOnWorker = !NSThread.isMainThread;
+    return [super recordUsage:usage at:date error:error];
+}
+@end
 BOOL CWRunHistoryPerformanceTests(NSString *scratch, NSString *projectRoot);
 static void Check(BOOL ok, NSString *name) { if (!ok) { fprintf(stderr,"FAIL: %s\n",name.UTF8String); exit(1); } printf("PASS: %s\n",name.UTF8String); passed++; }
 static NSDate *Date(NSString *s) { NSDateFormatter *f = [NSDateFormatter new]; f.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"]; f.dateFormat = @"yyyy-MM-dd HH:mm:ss"; return [f dateFromString:s]; }
@@ -223,6 +232,20 @@ static void RunSessionQuotaImportTests(JSContext *js, NSString *scratch, NSStrin
     NSArray *restarted=CWReadSessionQuota(account);
     Check(updated.count==4 && restarted.count==4 && fabs([after[@"points"] doubleValue]-22)<1e-9,
           @"appended session data invalidates the file cache without re-counting archived duplicates");
+    handle=[NSFileHandle fileHandleForWritingAtPath:current]; [handle seekToEndOfFile];
+    for (NSString *stamp in @[@"2026-10-12T15:59:59.987Z",@"2026-10-12T23:59:59.987+08:00",
+                             @"2026-10-12T16:00:00.001Z",@"invalid"]) {
+        NSString *line=[append stringByReplacingOccurrencesOfString:@"2026-10-12T03:00:00Z" withString:stamp];
+        [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+    }
+    [handle closeFile];
+    NSArray *timed=CWReadSessionQuota(account);
+    NSUInteger justBefore=0,justAfter=0;
+    for (NSDictionary *row in timed) {
+        if (fabs([row[@"at"] doubleValue]-1791820799.987)<1e-6 && [row[@"date"] isEqual:@"2026-10-12"]) justBefore++;
+        if (fabs([row[@"at"] doubleValue]-1791820800.001)<1e-6 && [row[@"date"] isEqual:@"2026-10-13"]) justAfter++;
+    }
+    Check(timed.count==7 && justBefore==2 && justAfter==1,@"UTC milliseconds and explicit offsets agree across local midnight and malformed timestamps are skipped");
     if (priorHome) setenv("CODEX_HOME",priorHome.UTF8String,1); else unsetenv("CODEX_HOME");
     printf("Session quota import checks: %lu passed\n",(unsigned long)(passed-startCount));
 }
@@ -498,11 +521,19 @@ int main(int argc, const char *argv[]) {
         NSString *block = [root stringByAppendingPathComponent:@"blocked"]; [@"file" writeToFile:block atomically:YES encoding:NSUTF8StringEncoding error:nil]; UsageHistory *failed = [[UsageHistory alloc] initWithPath:[block stringByAppendingPathComponent:@"history.json"]];
         Check(![failed recordUsage:Usage(1,10,@"x") at:NSDate.date error:&error] && [failed rowsForAccount:@"x"].count == 0,@"failed atomic write does not advance in-memory baseline");
         Check(![failed observeUsage:Usage(1,10,@"x") at:NSDate.date error:&error] && !failed.data[@"accounts"][@"x"],@"failed reset-observation write leaves memory unchanged");
+        setenv("CODEX_HOME",root.fileSystemRepresentation,1);
         NSDictionary *rpc = Read(mock,@"normal",&error);
         Check([rpc[@"long"][@"usedPercent"] isEqual:@42] && rpc[@"short"] && [rpc[@"tokens"][@"dailyUsageBuckets"] count] == 1,@"native CLI handshake, stdout framing, both quotas and tokens");
         setenv("CW_MOCK_MODE","normal",1); CodexUsageReader *activityReader = [CodexUsageReader new]; activityReader.cliPath = mock; activityReader.includeActivity = YES;
         NSDictionary *activityUsage = [activityReader readUsage:nil];
         Check([activityUsage[@"activity"][@"threads"] count] == 2 && !activityUsage[@"activity"][@"threads"][0][@"preview"],@"local activity includes archived titles without copying prompt content");
+        for (NSString *mode in @[@"activity-limit-exact",@"activity-limit-overflow"]) {
+            setenv("CW_MOCK_MODE",mode.UTF8String,1);
+            NSDictionary *activity=[activityReader readUsage:nil][@"activity"];
+            Check([activity[@"threads"] count]==1000 && [activity[@"threads"][999][@"archived"] boolValue] &&
+                  [activity[@"truncated"] boolValue]==[mode hasSuffix:@"overflow"],
+                  [NSString stringWithFormat:@"activity cap across archived pages: %@",mode]);
+        }
         setenv("CW_MOCK_MODE","thread-error",1); activityReader = [CodexUsageReader new]; activityReader.cliPath = mock; activityReader.includeActivity = YES;
         NSDictionary *activityFailure = [activityReader readUsage:nil];
         Check(activityFailure[@"long"] && activityFailure[@"tokens"] && activityFailure[@"activityError"],@"task listing failure does not block quota or tokens");
@@ -532,6 +563,10 @@ int main(int argc, const char *argv[]) {
         AppDelegate *app = [AppDelegate new]; [app buildWindow]; app.history = h; app.usage = Usage(10,NSDate.date.timeIntervalSince1970+604800,@"a"); app.lastRefresh = NSDate.date;
         [app updateUI]; Check(app.shortLabel.hidden && [app.percentLabel.stringValue isEqual:@"90%"],@"detail UI uses remaining quota and hides missing short window");
         Check([app.usedLabel.stringValue containsString:@"多用 10.00%"] && [app.titleLabel.stringValue containsString:@"当前剩余"],@"primary right metric shows the hypothetical reset benefit");
+        NSDictionary *regularUsage=app.usage;
+        app.usage=Usage(0,ceil(app.lastRefresh.timeIntervalSince1970)+604799,@"a"); [app updateUI];
+        Check([app.usedLabel.stringValue isEqual:@"基本持平"],@"differences below display precision do not show a signed zero on the card");
+        app.usage=regularUsage; [app updateUI];
         Check(app.window.styleMask == NSWindowStyleMaskBorderless && [app.window.contentView isKindOfClass:ArchiveCardView.class],@"desktop card has no title bar and routes background interaction");
         CGFloat compactHeight=app.window.contentView.frame.size.height;
         ArchiveCardView *card=(ArchiveCardView *)app.window.contentView; NSPoint original=app.window.frame.origin;
@@ -593,10 +628,12 @@ int main(int argc, const char *argv[]) {
         Check(NSMaxY(app.errorLabel.frame)<NSMinY(app.shortResetLabel.frame) && NSMaxY(app.shortLabel.frame)<NSMinY(app.statusLabel.frame),@"combined short quota and stale warning stay clear of the footer");
         app.refreshing = YES; [app refresh]; Check(!app.reader,@"repeat refresh is coalesced"); app.refreshing = NO;
         setenv("CODEX_CLI_PATH",mock.UTF8String,1); setenv("CW_MOCK_MODE","check-error",1);
-        app.history = [[UsageHistory alloc] initWithPath:[root stringByAppendingPathComponent:@"scheduled-history.json"]]; app.lastRefresh = NSDate.distantPast;
+        RefreshHistory *scheduledHistory = [[RefreshHistory alloc] initWithPath:[root stringByAppendingPathComponent:@"scheduled-history.json"]];
+        app.history = scheduledHistory; app.lastRefresh = NSDate.distantPast;
         app.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:0.02 target:app selector:@selector(refresh) userInfo:nil repeats:NO];
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
-        while ([app.lastRefresh isEqual:NSDate.distantPast] && deadline.timeIntervalSinceNow > 0) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        while (([app.lastRefresh isEqual:NSDate.distantPast] || app.refreshing) && deadline.timeIntervalSinceNow > 0) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        Check(scheduledHistory.savedOnWorker && !app.refreshing && !app.historyError,@"scheduled refresh completes the history write off the main thread");
         NSString *fixtureKey = CWAccountKey(@{@"type":@"chatgpt",@"id":@"fixture"});
         Check([app.history rowsForAccount:fixtureKey].count == 1 && app.usage[@"tokenError"],@"timer callback saves quota even when account verification fails");
         NSDate *savedAt = [NSDate dateWithTimeIntervalSince1970:[app.history.data[@"accounts"][fixtureKey][@"lastSample"][@"at"] doubleValue]];
@@ -607,7 +644,8 @@ int main(int argc, const char *argv[]) {
         [NSApp addObserver:app forKeyPath:@"currentSystemPresentationOptions" options:0 context:NULL];
         [app applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:NSApp]]; Check(app.stopping,@"quit stops timers and future refreshes");
         NSString *resources = [[[NSString stringWithUTF8String:__FILE__] stringByDeletingLastPathComponent].stringByDeletingLastPathComponent stringByAppendingPathComponent:@"Resources"];
-        NSDictionary *reportProfile = @{@"days":@{},@"activity":@{@"threads":@[@{@"title":@"</script><script>alert(1)</script> __CW_UI_JS__"}]}};
+        NSString *unsafeTitle=@"中文 📝 <<</script><script>alert(1)</script> __CW_UI_JS__ __CW_DATA__ <";
+        NSDictionary *reportProfile = @{@"days":@{},@"activity":@{@"threads":@[@{@"title":unsafeTitle}]}};
         NSString *htmlPath = [root stringByAppendingPathComponent:@"report.html"];
         Check(CWWriteAnalysis(reportProfile,resources,htmlPath,&error),@"standalone HTML report is generated from bundled assets");
         NSString *coverHTML=[NSString stringWithContentsOfFile:htmlPath encoding:NSUTF8StringEncoding error:nil];
@@ -617,7 +655,7 @@ int main(int argc, const char *argv[]) {
         NSString *afterStart = [report substringFromIndex:NSMaxRange(jsonStart)];
         NSString *embeddedJSON = [afterStart substringToIndex:[afterStart rangeOfString:@"</script>"].location];
         NSDictionary *roundTrip = [NSJSONSerialization JSONObjectWithData:[embeddedJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
-        Check([report containsString:@"\\u003c"] && [roundTrip[@"activity"][@"threads"][0][@"title"] isEqual:@"</script><script>alert(1)</script> __CW_UI_JS__"] && ![report containsString:@"</script><script>alert(1)"],@"task titles cannot close JSON script or replace page code");
+        Check([report containsString:@"\\u003c"] && [roundTrip[@"activity"][@"threads"][0][@"title"] isEqual:unsafeTitle] && ![embeddedJSON containsString:@"<"],@"multilingual titles round-trip without closing the JSON script or replacing page code");
         UsageHistory *dailyHistory = [[UsageHistory alloc] initWithPath:[root stringByAppendingPathComponent:@"daily-history.json"]];
         NSDate *midnight = Date(@"2026-10-13 00:00:00"), *one = Date(@"2026-10-13 01:00:00");
         long nextReset = Date(@"2026-10-19 13:33:25").timeIntervalSince1970;
@@ -709,6 +747,8 @@ int main(int argc, const char *argv[]) {
         Check([[js evaluateScript:@"CWAnalysis.tasks({threads:[{title:'Fix quota',cwd:'/project',updatedDay:'2026-02-01',updatedAt:1}]},'2026-02-01','2026-02-01','quota').length === 1 && CWAnalysis.tasks({threads:[{title:'Fix quota',cwd:'/project',updatedDay:'2026-02-01',updatedAt:1}]},'2026-02-02','2026-02-02').length === 0"] toBool],@"work title search and latest-activity date filter agree");
         [js evaluateScript:@"var complete=[]; for (var n=0;n<14;n++) complete.push({date:CWAnalysis.addDays('2026-10-05',n),tokens:n<7?10:20});"];
         Check([[js evaluateScript:@"CWAnalysis.comparison(complete,'week','2026-10-13').change === 100 && CWAnalysis.comparison(complete.filter(r=>r.date !== '2026-10-12'),'week','2026-10-13').change === null"] toBool],@"same-weekday comparison requires complete data and never fills missing dates");
+        Check([[js evaluateScript:@"(()=>{const zero=complete.map(r=>({...r,tokens:0})),c=CWAnalysis.comparison(zero,'week','2026-10-13');return c.complete && c.change===null && c.current.tokens===0 && c.previous.tokens===0})()"] toBool],@"a fully reported zero base has no defined percentage change, even for two zeros");
+        Check([[js evaluateScript:@"(()=>{const rows=[{date:'2026-09-19',tokens:5000},...['09-20','09-22','09-24','10-02','10-04','10-06','10-07'].map(d=>({date:'2026-'+d,tokens:100})),{date:'2026-10-18',tokens:200},{date:'2026-10-20',tokens:500}];const r=CWAnalysis.insights(rows.reverse(),'2026-10-18','2026-10-19');return r.comparableDays===1 && r.highDays.length===1 && r.highDays[0].knownDays===7 && r.highDays[0].factor===2 && r.highDays[0].date==='2026-10-18'})()"] toBool],@"high-use baseline includes day minus 28, excludes the current day and ignores missing dates");
         Check([[js evaluateScript:@"CWAnalysis.comparison(complete,'month','2026-03-31').current.expectedDays === 31 && CWAnalysis.comparison(complete,'month','2026-03-31').previous.expectedDays === 28 && !CWAnalysis.comparison(complete,'month','2026-03-31').complete"] toBool],@"different month lengths do not produce misleading growth percentages");
         Check([[js evaluateScript:@"CWAnalysis.projects([{id:'t',date:'2026-10-12',project:'p',cwd:'/p'},{id:'t',date:'2026-10-13',project:'p',cwd:'/p'}])[0].count === 1 && CWAnalysis.projects([{id:'t',date:'2026-10-12',project:'p',cwd:'/p'},{id:'t',date:'2026-10-13',project:'p',cwd:'/p'}])[0].activeDays === 2"] toBool],@"daily observations do not double-count project task totals");
         Check([[js evaluateScript:@"CWAnalysis.insights(complete.concat([{date:'2026-10-19',tokens:200}]),'2026-10-19','2026-10-19').highDays[0].factor > 2 && CWAnalysis.insights([{date:'2026-10-19',tokens:200}],'2026-10-19','2026-10-19').highDays.length === 0"] toBool],@"high-use dates require a prior baseline and enough known dates");

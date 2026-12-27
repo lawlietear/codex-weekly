@@ -4,6 +4,32 @@
   "dailyReference": 14.285714285714286,
   "cycleCases": [
     {
+      "name": "midnight-recovery-only-counts-growth-above-yesterdays-peak",
+      "range": ["2026-10-13", "2026-10-13"],
+      "data": {
+        "hourlySamples": [
+          {"at":1791817200,"used":70,"reset":1792339200,"duration":10080,"limitId":"codex"},
+          {"at":1791820800,"used":42,"reset":1792339201,"duration":10080,"limitId":"codex"},
+          {"at":1791824400,"used":73,"reset":1792339200,"duration":10080,"limitId":"codex"}
+        ]
+      },
+      "expected": {"points":3,"cycles":1,"samplingGrowth":3}
+    },
+    {
+      "name": "simultaneous-conflicting-baselines-do-not-invent-growth",
+      "range": ["2026-10-13", "2026-10-13"],
+      "data": {
+        "hourlySamples": [
+          {"at":1791820800,"used":59,"reset":1792339200,"duration":10080,"limitId":"codex"},
+          {"at":1791824400,"used":61,"reset":1792339200,"duration":10080,"limitId":"codex"}
+        ],
+        "sessionQuotaSamples": [
+          {"at":1791820800,"used":60,"reset":1792339200,"duration":10080,"limitId":"codex"}
+        ]
+      },
+      "expected": {"points":1,"cycles":1,"samplingGrowth":2}
+    },
+    {
       "name": "schedule-jitter-keeps-positive-growth",
       "range": [
         "2026-10-12",

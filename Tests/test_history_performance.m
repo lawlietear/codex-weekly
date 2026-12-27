@@ -147,7 +147,7 @@ BOOL CWRunHistoryPerformanceTests(NSString *scratch, NSString *projectRoot) {
         NSString *analysisPath = [projectRoot stringByAppendingPathComponent:@"Resources/analysis-data.js"];
         JSContext *js = [JSContext new];
         [js evaluateScript:[NSString stringWithContentsOfFile:analysisPath encoding:NSUTF8StringEncoding error:nil]];
-        NSString *batchCheck = @"(()=>{const start=Date.parse('2026-10-30T00:00:00')/1000,q=(d,h,u)=>({at:start+d*86400+h*3600,used:u,reset:start+7*86400,duration:10080,limitId:'codex'}),data={hourlySamples:[q(0,0,10),q(0,1,18),q(1,0,20),q(1,1,27),q(2,0,30)]},days=['2026-10-30','2026-10-31','2026-11-01'],batch=CWAnalysis.samplingGrowthByDay(data,days);return days.every(day=>JSON.stringify(batch[day])===JSON.stringify(CWAnalysis.samplingGrowth(data,day)));})()";
+        NSString *batchCheck = @"(()=>{const start=Date.parse('2026-10-30T00:00:00')/1000,q=(d,h,u)=>({at:start+d*86400+h*3600,used:u,reset:start+7*86400,duration:10080,limitId:'codex'}),data={hourlySamples:[q(0,0,10),q(0,1,18),q(1,0,30),q(2,0,20),q(2,1,32),q(3,0,33),q(3,1,33),q(4,0,40),{...q(4,1,42),limitId:'other'}]},days=['2026-10-30','2026-11-01','2026-11-02','2026-11-03','2026-11-04'],batch=CWAnalysis.samplingGrowthByDay(data,days);return Object.keys(batch).length===5 && JSON.stringify(days.map(day=>batch[day].points))==='[8,2,0,null,null]' && batch[days[3]].incompatible && !batch[days[4]].incompatible;})()";
         BOOL hasBatch = [[js evaluateScript:@"typeof CWAnalysis.samplingGrowthByDay==='function'"] toBool];
         if (js.exception || (hasBatch && ![[js evaluateScript:batchCheck] toBool])) return NO;
 
@@ -164,7 +164,7 @@ BOOL CWRunHistoryPerformanceTests(NSString *scratch, NSString *projectRoot) {
         puts("PASS: existing-history record failure preserves root/profile references, nested state, input and disk; retry succeeds");
         puts("PASS: midnight baseline, legacy session import, tokens and activity survive the retry");
         puts("PASS: existing-history observation failure preserves state and input; retry succeeds");
-        if (hasBatch) puts("PASS: batched daily sampling matches each single-day result");
+        if (hasBatch) puts("PASS: nonconsecutive days retain prior peaks and distinguish zero, mixed meters and missing data");
         puts("PASS: card netPoints matches full-history calculation for valid, expired, cross-day and separate-account profiles");
 
         NSString *accountPath = [scratch stringByAppendingPathComponent:@"account-switch/history.json"];

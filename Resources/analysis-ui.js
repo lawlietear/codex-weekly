@@ -21,34 +21,52 @@
   try { const saved=JSON.parse(localStorage.getItem(noteKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) notes=saved; } catch (_) { text('noteStatus','浏览器不允许保存备注；请在关闭页面前选择包含备注导出报告。'); }
   const taskKey = task => (task.date || task.updatedDay) + ':' + (task.id || task.title);
   let grouped = [];
-  const label = r => state.mode === 'day' ? r.start : state.mode === 'month' ? r.start.slice(0,7) : r.start + ' ~ ' + r.end;
-  const earliest = [...D.days.map(r => r.date), D.today].sort()[0];
+  const label = r => r.rangeStart===r.rangeEnd ? r.rangeStart :
+    state.mode==='month' && r.start===r.rangeStart && r.end===r.rangeEnd ? r.start.slice(0,7) :
+    r.rangeStart+' 至 '+r.rangeEnd;
+  // Each standalone page has a fixed snapshot. Reuse it across filters, reports and CSV.
+  const readings=A.quotaReadings(D), cycles=A.quotaCycles(D,readings), resets=A.resetHistory(D,cycles);
+  const dates = [D.today,...D.days.map(r=>r.date),...resets.map(e=>e.date),
+    ...(records || D.activity.threads || []).map(r=>r.date || r.updatedDay)];
+  if (readings.length) dates.push(A.localDateKey(readings[0].at));
+  const earliest = dates.reduce((first,day)=>day>='2000-01-01' && day<first ? day : first,D.today);
   text('stamp', '额度保存：' + time(D.lastSavedAt) + '\n页面生成：' + time(D.generatedAt)); $('stamp').style.whiteSpace = 'pre-line';
   text('lifetime', '服务端累计 token ' + fmt(D.summary.lifetimeTokens));
   const quota = A.quotaStatus(D);
-  const dailyQuota = A.dailyQuotaStatus(D,quota);
+  const dailyQuota = A.dailyQuotaStatus(D,quota,D.today,cycles);
   text('remainingQuota',quota ? fmt(100-quotaPercent(quota.used))+'%' : '—'); text('usedQuota',quota ? fmt(quotaPercent(quota.used))+'%' : '—');
-  text('remainingLabel',quota && quota.source === 'refresh' ? '当前剩余（截至读取时）' : quota && quota.source === 'cached' ? '上次剩余（缓存）' : '最近保存的剩余额度');
-  text('usedQuotaLabel',dailyQuota.kind === 'reset_today' ? dailyQuota.label : '重置后累计已用（长周期）');
-  text('dailyQuotaLabel',dailyQuota.label); text('dailyQuota',A.valid(dailyQuota.value) ? dailyQuota.kind === 'reset_today' ? fmt(quotaPercent(dailyQuota.value))+'%' : dailyQuota.value.toFixed(2)+' 百分点' : '无法计算完整今日用量');
-  text('dailyQuotaNote',dailyQuota.detail+(quota ? ` 截至${time(quota.at)}${quota.source === 'cached' ? '（缓存）' : ''}；页面为生成时的快照。` : ''));
-  text('quotaMeaning',quota ? `${quota.duration/1440} 天周期 · ${quota.source === 'saved' ? '保存' : '读取'}于 ${time(quota.at)}${quota.source === 'cached' ? ' · 刷新失败，保留上次数据' : ''}。重置后累计已用来自服务端，包含首次采样前用量；不是全天消耗。` : '尚无可用额度，不将缺失数据当作 0%。');
-  const game=A.quotaGameStatus(D,quota,Date.now()/1000);
-  const durationText=days=>{ const total=Math.round(days*1440),hours=Math.floor(total/60),minutes=total%60; return hours ? `${hours} 小时${minutes ? ' '+minutes+' 分钟' : ''}` : `${minutes} 分钟`; };
-  const cumulativeText=r=>r.incompatible ? '口径有变，暂不合计' : A.valid(r.points) ? '至少 '+r.points.toFixed(2)+'%' : '记录不足';
-  const excessText=r=>r.incompatible ? '口径有变，暂不比较' : !A.valid(r.netPoints) ? '记录不足' : r.netPoints>0.005 ? '至少多用 '+r.netPoints.toFixed(2)+'%' : '差额下限 '+(r.netPoints<-.005 ? '−' : '')+(Math.abs(r.netPoints)<.005 ? '0.00' : Math.abs(r.netPoints).toFixed(2))+'%';
-  const excessNote=r=>`${r.referenceDays} 天 × (100÷7)% = ${r.referencePoints.toFixed(2)}% 参照`+(A.valid(r.netPoints) ? `；已记录 ${r.points.toFixed(2)}% − ${r.referencePoints.toFixed(2)}% · 部分记录`+(r.netPoints<0 ? '，是否实际少用未知' : '') : '；用量未知，不补 0');
-  for (const mode of ['week','month']) {
-    const start=A.period(D.today,mode),r=A.cumulativeExcess(D,start,D.today);
-    const from=new Date(start+'T00:00:00').getTime()/1000,to=new Date(A.addDays(D.today,1)+'T00:00:00').getTime()/1000;
-    const first=A.quotaReadings(D).find(q=>q.at>=from && q.at<to);
-    text(mode+'Quota',cumulativeText(r)); text(mode+'QuotaNote',start+' 至 '+D.today+' · 部分记录'+(A.valid(r.points) ? ' · '+(r.points/100).toFixed(2)+' 份周额度' : '')+(first ? ' · 首条有效读数 '+time(first.at) : ''));
-    text(mode+'Excess',excessText(r)); text(mode+'ExcessNote',excessNote(r));
-    if (A.valid(r.netPoints) && r.netPoints>0) $(mode+'Excess').className='ledger-gain';
+  function updateQuotaLabel(now) {
+    const expired=quota && A.quotaExpired(quota,now);
+    text('remainingLabel',quota?.source==='cached' ? '上次剩余（缓存）' : expired ? '上次剩余（已过期）' :
+      quota?.source==='refresh' ? '当前剩余（截至读取时）' : '最近保存的剩余额度');
   }
-  const signed=n=>Math.abs(n)<0.005 ? '0.00' : (n>=0 ? '+' : '−')+Math.abs(n).toFixed(2);
+  text('usedQuotaLabel',dailyQuota.kind === 'reset_today' ? dailyQuota.label : '重置后累计已用（长周期）');
+  const dailyValue = A.valid(dailyQuota.value) ? dailyQuota.kind === 'reset_today' ? fmt(quotaPercent(dailyQuota.value))+'%' : dailyQuota.value.toFixed(2)+' 百分点' : '无法计算完整今日用量';
+  text('dailyQuotaLabel',dailyQuota.label); text('dailyQuota',dailyValue);
+  text('dailyQuotaNote',D.today+' · '+dailyQuota.detail);
+  const windowText=minutes=>!A.valid(minutes) ? '周期未知' : minutes%1440===0 ? minutes/1440+' 天' : minutes%60===0 ? minutes/60+' 小时' : minutes+' 分钟';
+  text('quotaMeaning',quota ? `${windowText(quota.duration)} · ${quota.source === 'saved' ? '保存' : '读取'}于 ${time(quota.at)}${quota.source === 'cached' ? ' · 刷新失败，保留上次数据' : ''}。累计已用包含本周期首次采样前的消耗。此页不会自动刷新。` : '尚无可用额度，缺失数据保留为空。');
+  const game=A.quotaGameStatus(D,quota,Date.now()/1000,cycles);
+  const durationText=days=>{
+    const total=Math.floor(days*1440+1e-9), wholeDays=Math.floor(total/1440), hours=Math.floor(total%1440/60), minutes=total%60;
+    if (!total) return days>0 ? '不足 1 分钟' : '0 分钟';
+    return [wholeDays && wholeDays+' 天',hours && hours+' 小时',minutes && minutes+' 分钟'].filter(Boolean).join(' ');
+  };
+  const cumulativeText=r=>r.incompatible ? '口径有变，暂不合计' : A.valid(r.points) ? '至少 '+r.points.toFixed(2)+'%' : '记录不足';
+  const excessText=r=>r.incompatible ? '口径有变，暂不比较' : !A.valid(r.netPoints) ? '记录不足' : r.netPoints>=0.005 ? '至少多用 '+r.netPoints.toFixed(2)+'%' : '差额下限 '+(r.netPoints<=-.005 ? '−' : '')+(Math.abs(r.netPoints)<.005 ? '0.00' : Math.abs(r.netPoints).toFixed(2))+'%';
+  const excessNote=r=>`${r.referenceDays} 天 × (100÷7)% = ${r.referencePoints.toFixed(2)}%`+
+    (r.incompatible ? '。期间有多种额度，无法合计。' : !A.valid(r.netPoints) ? '。记录不足，无法比较。' :
+      r.netPoints<0 ? '。记录不全，是否实际少用未知。' : '');
+  for (const mode of ['week','month']) {
+    const start=A.period(D.today,mode),r=A.cumulativeExcess(D,start,D.today,cycles);
+    const from=new Date(start+'T00:00:00').getTime()/1000,to=new Date(A.addDays(D.today,1)+'T00:00:00').getTime()/1000;
+    const first=readings.find(q=>q.at>=from && q.at<to);
+    text(mode+'Quota',cumulativeText(r)); text(mode+'QuotaNote',start+' 至 '+D.today+' · 部分记录'+(A.valid(r.points) ? '\n约合 '+(r.points/100).toFixed(2)+' 份周额度' : '')+(first ? '\n首条有效读数 '+time(first.at) : ''));
+    text(mode+'Excess',excessText(r)); text(mode+'ExcessNote',excessNote(r));
+    if (A.valid(r.netPoints) && r.netPoints>=0.005) $(mode+'Excess').className='ledger-gain';
+  }
   const gameColor=game.modelLevel==='gain' ? '#e7ddbd' : game.modelLevel==='loss' ? '#e6b184' : '#aeb9a7';
-  const gameTitle=game.modelLevel==='gain' ? '相当于多用' : game.modelLevel==='loss' ? '相当于少用' : game.modelLevel==='even' ? '刚好打平' : '等记录，再比较';
+  const gameTitle=game.modelLevel==='gain' ? '相当于多用' : game.modelLevel==='loss' ? '相当于少用' : game.modelLevel==='even' ? '基本持平' : '等记录，再比较';
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'); svg.setAttribute('viewBox','0 0 760 300'); svg.setAttribute('role','img'); svg.setAttribute('aria-labelledby','gameSvgTitle gameSvgDesc');
   svg.innerHTML=`<title id="gameSvgTitle">以太灵摆</title><desc id="gameSvgDesc"></desc>
 <defs>
@@ -131,30 +149,38 @@
   svg.querySelector('#gameSvgDesc').textContent='截至'+(quota ? time(quota.at) : '未知')+'。'+game.dailyText+'。'+game.modelText+'。假设现在恢复到100%，下次重置改为7天后。'; $('gameArt').append(svg); layoutGame(); new ResizeObserver(()=>setTimeout(layoutGame,0)).observe($('gameArt')); 
   text('gameDaily',game.dailyText); text('gameRestored',A.valid(game.restoredPoints) ? game.restoredPoints.toFixed(2)+'%' : '未知'); text('gameDelay',A.valid(game.delayDays) ? durationText(game.delayDays) : '未知'); text('gameCost',A.valid(game.costPoints) ? game.costPoints.toFixed(2)+'%' : '未知');
   text('gameResetDates',A.valid(game.originalResetAt) ? '原定 '+time(game.originalResetAt)+'；改为 '+time(game.hypotheticalResetAt) : '缺少有效周额度或数据已过期');
-  text('gameFormula',A.valid(game.netPoints) ? `恢复 ${game.restoredPoints.toFixed(2)}%，减去多等时间折合的 ${game.costPoints.toFixed(2)}%，${game.netPoints>=0 ? '相当于多用' : '相当于少用'} ${Math.abs(game.netPoints).toFixed(2)}% 周额度。` : '数据不足，暂不估算。');
-  $('downloadGame').onclick=()=>{ const copy=svg.cloneNode(true); copy.setAttribute('xmlns','http://www.w3.org/2000/svg'); copy.setAttribute('width',svg.viewBox.baseVal.width); copy.setAttribute('height',svg.viewBox.baseVal.height); const payload='<?xml version="1.0" encoding="UTF-8"?>\n'+new XMLSerializer().serializeToString(copy); const url=URL.createObjectURL(new Blob([payload],{type:'image/svg+xml;charset=utf-8'})); const a=el('a'); a.href=url; a.download='CodexWeekly-以太灵摆-'+D.today+'.svg'; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000); };
-  setInterval(() => {
-    if (!A.valid(game.netPoints) || A.valid(A.quotaGameStatus(D,quota,Date.now()/1000).netPoints)) return;
+  text('gameFormula',A.valid(game.netPoints) ? `恢复 ${game.restoredPoints.toFixed(2)}%，减去多等时间折合的 ${game.costPoints.toFixed(2)}%。${game.modelText}。` : '数据不足，暂不估算。');
+  $('downloadGame').onclick=()=>{
+    updateExpiry(Date.now()/1000);
+    const copy=svg.cloneNode(true); copy.setAttribute('xmlns','http://www.w3.org/2000/svg'); copy.setAttribute('width',svg.viewBox.baseVal.width); copy.setAttribute('height',svg.viewBox.baseVal.height);
+    const payload='<?xml version="1.0" encoding="UTF-8"?>\n'+new XMLSerializer().serializeToString(copy);
+    const url=URL.createObjectURL(new Blob([payload],{type:'image/svg+xml;charset=utf-8'}));
+    const a=el('a'); a.href=url; a.download='CodexWeekly-以太灵摆-'+D.today+'.svg'; a.click(); setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+  function updateExpiry(now) {
+    updateQuotaLabel(now);
+    if (!A.valid(game.netPoints) || !A.quotaExpired(quota,now)) return;
     game.netPoints=null;
+    text('gameDaily','数据已过期，请在程序中重新打开分析页。');
     for (const [id,value] of [['gameSvgHeadline','等记录，再比较'],['gameSvgNet','未知'],['gameSvgDetail','额度数据已过期，暂不估算']]) {
       svg.querySelector('#'+id).textContent=value; svg.querySelector('#'+id).setAttribute('fill','#aeb9a7');
     }
     svg.querySelector('#gameSvgDesc').textContent='额度数据已过期，暂不估算。';
     for (const id of ['gameRestored','gameDelay','gameCost']) text(id,'未知');
     text('gameResetDates','额度数据已过期'); text('gameFormula','额度数据已过期，请在程序中重新打开分析。');
-  },60000);
+  }
   const balanceText=points=>!A.valid(points) ? '未知' : Math.abs(points)<0.005 ? '已记录持平' : (points>0 ? '已记录多用 ' : '已记录少用 ')+Math.abs(points).toFixed(2)+'%';
   const balanceClass=points=>A.valid(points) && points>=0.005 ? 'ledger-gain' : A.valid(points) && points<=-0.005 ? 'ledger-loss' : '';
   for (const mode of ['week','month']) {
-    const start=A.period(D.today,mode),sum=A.resetTotals(D,start,D.today);
+    const start=A.period(D.today,mode),sum=A.resetTotals(D,start,D.today,resets);
     text(mode+'ResetNet',sum.incompatible ? '口径有变，不合计' : sum.count ? balanceText(sum.netPoints) : '尚无重置记录');
     $(mode+'ResetNet').className=balanceClass(sum.netPoints);
     text(mode+'ResetNote',`${start} 至 ${D.today} · 已记录 ${sum.count} 次，${sum.unknownCount} 次无法估算 · 重置前最后几分钟可能漏计`);
   }
   function renderResetLedger(start,end) {
-    const list=A.resetHistory(D).filter(e=>e.date>=start && e.date<=end).reverse(),host=$('resetRows');host.replaceChildren();
-    const sum=A.resetTotals(D,start,end);
-    text('resetScope',`${start} 至 ${end} · ${list.length} 次 · ${sum.incompatible ? '口径有变，不合计' : balanceText(sum.netPoints)}${sum.unknownCount ? ' · 含 '+sum.unknownCount+' 次未知，累计仅含可估算事件' : ''}`);
+    const list=resets.filter(e=>e.date>=start && e.date<=end).reverse(),host=$('resetRows');host.replaceChildren();
+    const sum=A.resetTotals(D,start,end,resets);
+    text('resetScope',`${start} 至 ${end} · ${list.length} 次重置，${sum.knownCount} 次可估算 · ${sum.incompatible ? '口径有变，不合计' : !list.length ? '暂无记录' : balanceText(sum.netPoints)}${sum.unknownCount ? ' · '+sum.unknownCount+' 次未知，未计入合计' : ''}`);
     pager('resetPager',list.length,10,'resetPage',()=>renderResetLedger(start,end));
     if (!list.length) { const row=el('tr'),cell=el('td','此范围尚无已记录的重置。');cell.colSpan=7;row.append(cell);host.append(row); }
     for (const e of list.slice(state.resetPage*10,state.resetPage*10+10)) {
@@ -164,13 +190,14 @@
     }
   }
   function renderCollection() {
-    const status = A.collection(D,Date.now()/1000);
+    const now=Date.now()/1000, status = A.collection(D,now);
+    updateExpiry(now);
     text('savedStatus',time(D.lastSavedAt)); text('tokenThrough',status.tokensThrough || '尚未返回');
     text('tokenChecked',A.valid(D.tokensCheckedAt) ? '上次读取：'+time(D.tokensCheckedAt)+' · 服务端日期' : '服务端日期，可能延迟');
     text('activityStatus',D.activity.updatedAt ? time(D.activity.updatedAt) : '尚未采集');
     text('activityStarted',A.valid(D.activityHistoryStartedAt) ? '按日保留始于 '+time(D.activityHistoryStartedAt) : '旧版按最近活动展示，待下次保存升级');
-    text('samplingStatus',status.ageMinutes === null ? '尚无快照' : status.overdue ? `距保存 ${status.ageMinutes} 分钟，请检查程序` : `距上次保存 ${status.ageMinutes} 分钟`);
-    text('samplingNote',`历史有 ${status.gaps} 段超过 65 分钟的间隔 · 此页为保存快照`);
+    text('samplingStatus',status.ageMinutes === null ? '尚无快照' : '距快照保存 '+(status.ageMinutes>=1440 ? durationText(status.ageMinutes/1440) : status.ageMinutes+' 分钟'));
+    text('samplingNote',`历史中有 ${status.gaps} 段间隔超过 65 分钟。${status.overdue ? '请重新打开分析页查看最新记录。' : ''}`);
   }
   renderCollection(); setInterval(renderCollection,60000);
   function preset() {
@@ -179,7 +206,7 @@
     $('end').value = D.today;
     $('start').value = value === 'all' ? earliest : A.addDays(D.today, 1 - Number(value));
   }
-  function bounds() { return state.selected ? [state.selected.rangeStart, state.selected.rangeEnd] : [$('start').value, $('end').value]; }
+  function bounds() { return state.selected ? [state.selected.rangeStart, state.selected.rangeEnd] : [grouped[0].rangeStart, grouped.at(-1).rangeEnd]; }
   function pager(id, count, size, pageKey, render) {
     const host = $(id); host.replaceChildren();
     const pages = Math.ceil(count / size); if (pages <= 1) return;
@@ -189,29 +216,42 @@
     prev.onclick = () => { state[pageKey]--; render(); }; next.onclick = () => { state[pageKey]++; render(); };
     host.append(prev, el('span', `${state[pageKey] + 1} / ${pages} · ${count} 条`), next);
   }
-  function select(r) { state.selected = r; state.taskPage = 0; state.samplePage = 0; renderChart(); renderDetails(); }
+  function select(r) {
+    state.selected=r; state.taskPage=0; state.samplePage=0;
+    $('tooltip').hidden=true;
+    // Keep the focused SVG element alive when drilling down with the keyboard.
+    $('chart').querySelectorAll('rect').forEach((bar,i)=>{
+      const pressed=grouped[i].start===r?.start;
+      bar.classList.toggle('selected',pressed);
+      bar.setAttribute('aria-pressed',String(pressed));
+    });
+    renderDetails();
+  }
   function renderChart() {
+    $('tooltip').hidden=true;
     const host = $('chart'); const previous = host.querySelector('svg'); if (previous) previous.remove();
     const ns = 'http://www.w3.org/2000/svg';
     const canvasWidth = Math.max(280,host.clientWidth), narrow = canvasWidth < 560;
     const svg = document.createElementNS(ns,'svg'); svg.setAttribute('viewBox',`0 0 ${canvasWidth} 285`); svg.setAttribute('role','group'); svg.setAttribute('aria-label','Token 用量柱形图');
     const shape = (tag, attrs, content) => { const node = document.createElementNS(ns,tag); for (const [key, value] of Object.entries(attrs)) node.setAttribute(key,value); if (content != null) node.textContent = content; svg.append(node); return node; };
-    const max = Math.max(1,...grouped.map(r => r.tokens ?? 0)), x0 = narrow ? 52 : 72, y0 = 244, height = 214, width = canvasWidth-x0-15, step = width / Math.max(1,grouped.length);
+    const max = Math.max(4,...grouped.map(r => r.tokens ?? 0)), x0 = narrow ? 62 : 72, y0 = 244, height = 214, width = canvasWidth-x0-15, step = width / Math.max(1,grouped.length);
     for (let n = 0; n <= 4; n++) {
       const y = y0 - height*n/4; shape('line',{x1:x0,y1:y,x2:canvasWidth-15,y2:y,stroke:'#adb49e'});
       shape('text',{x:x0-12,y:y+4,'text-anchor':'end',class:'axis'},compact(max*n/4));
     }
+    const labels=Math.min(grouped.length,narrow ? 4 : 8,Math.floor(width/(state.mode==='month' ? 65 : 49)));
+    const ticks=new Set(Array.from({length:labels},(_,i)=>Math.round(i*(grouped.length-1)/Math.max(1,labels-1))));
     grouped.forEach((r,i) => {
       const known = A.valid(r.tokens), h = known ? Math.max(2,r.tokens/max*height) : 9;
-      const selected = state.selected && state.selected.start === r.start;
-      const bar = shape('rect',{x:x0+i*step+step*.12,y:y0-h,width:Math.max(1,step*.76),height:h,rx:Math.min(3,step*.12),class:known ? 'bar' + (selected ? ' selected' : '') : 'missing',tabindex:'0',role:'button','aria-label':`${label(r)}，${known ? fmt(r.tokens) + ' token' : '未返回 token'}，已返回 ${r.reportedDays}/${r.expectedDays} 天`});
+      const selected = state.selected?.start === r.start;
+      const style = !known ? 'missing' : r.reportedDays<r.expectedDays ? 'bar partial' : 'bar';
+      const bar = shape('rect',{x:x0+i*step+step*.12,y:y0-h,width:step*.76,height:h,rx:Math.min(3,step*.12),class:style+(selected ? ' selected' : ''),tabindex:'0',role:'button','aria-pressed':String(selected),'aria-label':`${label(r)}，${known ? fmt(r.tokens) + ' token' : '未返回 token'}，已返回 ${r.reportedDays}/${r.expectedDays} 天`});
       const message = `${label(r)}\n${known ? fmt(r.tokens) + ' token' : '服务端未返回'}\n已返回 ${r.reportedDays}/${r.expectedDays} 天`;
       const title = document.createElementNS(ns,'title'); title.textContent = message; bar.append(title);
       bar.onclick = () => select(r); bar.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(r); } };
       const tip = e => { const t = $('tooltip'); t.textContent = message; t.style.whiteSpace = 'pre-line'; t.hidden = false; const box = host.getBoundingClientRect(), b = bar.getBoundingClientRect(); t.style.left = Math.max(0,Math.min(box.width-230,(e.clientX || b.x)-box.x))+'px'; t.style.top = '12px'; };
       bar.onpointerenter = tip; bar.onfocus = tip; bar.onpointerleave = () => { $('tooltip').hidden = true; }; bar.onblur = bar.onpointerleave;
-      const stride = Math.max(1,Math.ceil(grouped.length/(narrow ? 4 : 7)));
-      if (i % stride === 0 || i === grouped.length-1) shape('text',{x:x0+i*step+step/2,y:270,'text-anchor':'middle',class:'axis'},state.mode === 'month' ? r.start.slice(0,7) : r.start.slice(5));
+      if (ticks.has(i)) shape('text',{x:Math.min(canvasWidth-26,x0+i*step+step/2),y:270,'text-anchor':'middle',class:'axis'},state.mode === 'month' ? r.rangeStart.slice(0,7) : r.rangeStart.slice(5));
     });
     host.prepend(svg);
   }
@@ -220,12 +260,12 @@
     pager('periodPager', rows.length, 10, 'periodPage', renderPeriods);
     for (const r of rows.slice(state.periodPage*10,state.periodPage*10+10)) {
       const tr = el('tr'), td = el('td'), b = el('button',label(r),'period-button'); b.onclick = () => select(r); td.append(b); tr.append(td);
-      tr.append(el('td',fmt(r.tokens),'num'),el('td',`${r.reportedDays}/${r.expectedDays} 天`,'num'),el('td',cumulativeText(A.cumulativeQuota(D,r.rangeStart,r.rangeEnd)),'num'),el('td',r.quotaIncompatible ? '口径有变' : A.valid(r.quotaPoints) ? r.quotaPoints.toFixed(2) : '—','num')); host.append(tr);
+      tr.append(el('td',fmt(r.tokens),'num'),el('td',`${r.reportedDays}/${r.expectedDays} 天`,'num'),el('td',cumulativeText(A.cumulativeQuota(D,r.rangeStart,r.rangeEnd,cycles)),'num'),el('td',r.quotaIncompatible ? '口径有变' : A.valid(r.quotaPoints) ? r.quotaPoints.toFixed(2) : '—','num')); host.append(tr);
     }
   }
   function renderTasks() {
-    const [start,end] = bounds(), activity = D.activity, list = A.tasks(activity,start,end,$('search').value.trim(),records);
-    text('taskScope', activity.updatedAt ? `${start} 至 ${end} · ${records ? '每天观察到的任务活动' : '旧版最近活动'} · 更新于 ${time(activity.updatedAt)}${activity.truncated ? ' · 列表未完整返回' : ''}` : '本机任务尚未读取；下次成功采集后可在程序中重新打开分析页');
+    const [start,end] = bounds(), activity = D.activity, search=$('search').value.trim(), list = A.tasks(activity,start,end,search,records);
+    text('taskScope', activity.updatedAt ? `${start} 至 ${end} · ${search ? '匹配 ' : '共 '}${list.length} 条${records ? '活动记录' : '最近活动'} · 更新于 ${time(activity.updatedAt)}${activity.truncated ? ' · 列表未完整返回' : ''}` : '本机任务尚未读取，下次成功采集后请重新打开分析页。');
     const host = $('tasks'); host.replaceChildren();
     pager('taskPager',list.length,10,'taskPage',renderTasks);
     if (!list.length) host.append(el('p',activity.updatedAt ? '此范围没有匹配的本机任务记录。' : '暂时没有可展示的工作记录。','empty'));
@@ -239,7 +279,7 @@
       node.append(expanded); host.append(node);
     }
     const projects = $('projects'); projects.replaceChildren();
-    const all = A.tasks(activity,start,end,'',records), groups = A.projects(all), max = Math.max(1,...groups.map(p => p.count));
+    const all = search ? A.tasks(activity,start,end,'',records) : list, groups = A.projects(all), max = Math.max(1,...groups.map(p => p.count));
     if (!groups.length) projects.append(el('p','此范围暂无项目记录。','empty'));
     for (const p of groups.slice(0,8)) { const item = el('div'), label = el('div',null,'project-label'); label.append(el('span',p.project),el('span',p.count+' 个任务 · '+p.activeDays+' 天')); item.title = p.cwd; const track = el('div',null,'track'), fill = el('div',null,'fill'); fill.style.width = p.count/max*100+'%'; track.append(fill); item.append(label,track); projects.append(item); }
     if (groups.length > 8) projects.append(el('small',`另有 ${groups.length-8} 个项目，可在工作记录中搜索查看`));
@@ -248,27 +288,60 @@
     const [start,end] = bounds(), samples = D.hourlySamples.filter(r => r.date >= start && r.date <= end).sort((a,b) => b.at-a.at), host = $('sampleRows'); host.replaceChildren();
     pager('samplePager',samples.length,8,'samplePage',renderSamples);
     if (!samples.length) { const tr = el('tr'), td = el('td','这段时间没有每小时额度快照。新版首次成功保存后开始记录。','empty'); td.colSpan=4; tr.append(td); host.append(tr); }
-    for (const r of samples.slice(state.samplePage*8,state.samplePage*8+8)) { const tr = el('tr'); tr.append(el('td',time(r.at)),el('td',fmt(r.used)+'%','num'),el('td',A.valid(r.shortUsedPercent) ? fmt(r.shortUsedPercent)+'%' : '—','num'),el('td',r.duration/1440+' 天','num')); host.append(tr); }
+    for (const r of samples.slice(state.samplePage*8,state.samplePage*8+8)) {
+      const tr=el('tr'), percent=n=>A.valid(n) && n>=0 && n<=100 ? quotaPercent(n)+'%' : '—';
+      tr.append(el('td',time(r.at)),el('td',percent(r.used),'num'),el('td',percent(r.shortUsedPercent),'num'),el('td',windowText(r.duration),'num'));
+      host.append(tr);
+    }
   }
   function renderDetails() {
     const [start,end] = bounds();
-    text('selectionText',state.selected ? `查看 ${start} 至 ${end} 的工作记录与额度快照` : `${start} 至 ${end} · 尚未返回 token 的日期保留为空`);
+    text('selectionText',state.selected ? `已筛选 ${start===end ? start : start+' 至 '+end} 的工作记录与额度快照` : `${start} 至 ${end} · 只统计已返回的日期，缺失值显示为“—”`);
     $('clearSelection').hidden = !state.selected; renderTasks(); renderSamples();
   }
-  function changeText(c) { return A.valid(c.change) ? `${c.change > 0 ? '+' : ''}${c.change.toFixed(1)}%` : c.complete ? '此前为 0，不计算百分比' : '数据或天数不完整，不计算百分比'; }
-  function comparisonCard(title,c) {
-    const box=el('div'); box.append(el('h3',title),el('p',`${fmt(c.current.tokens)} / ${fmt(c.previous.tokens)} token`),el('p',changeText(c),'change'),el('small',`${c.start} 至 ${c.end}：${c.current.knownDays}/${c.current.expectedDays} 天；对照 ${c.previousStart} 至 ${c.previousEnd}：${c.previous.knownDays}/${c.previous.expectedDays} 天`)); return box;
+  function changeText(c) {
+    if (c.current.expectedDays!==c.previous.expectedDays) return '两段天数不同，暂不比较';
+    if (!c.complete) return '数据不完整，暂不比较';
+    if (!A.valid(c.change)) return '上期为 0，无法计算变化率';
+    if (c.change===0) return '与上期持平';
+    const amount=Math.abs(c.change);
+    return (c.change>0 ? '增加 ' : '减少 ')+(amount<0.05 ? '不足 0.1' : amount.toFixed(1))+'%';
   }
+  function comparisonCard(title,c) {
+    const box=el('div');
+    box.append(el('h3',title),el('p',changeText(c),'change'));
+    for (const [name,range,from,to] of [['本期',c.current,c.start,c.end],['上期',c.previous,c.previousStart,c.previousEnd]]) {
+      box.append(el('p',name+' '+fmt(range.tokens)+' token'),
+        el('small',`${from} 至 ${to} · 已返回 ${range.knownDays}/${range.expectedDays} 天`));
+    }
+    return box;
+  }
+  const highSummary=result=>result.comparableDays
+    ? `可比较 ${result.comparableDays} 天，其中 ${result.highDays.length} 天达到此前 28 天中位数的 2 倍。`
+    : '暂无可比较的日期。请检查用量是否已返回，以及此前 28 天是否有足够记录。';
+  const highDetail=row=>`${row.date} · ${fmt(row.tokens)} token · 为此前 ${row.knownDays} 个有效日中位数（${row.baseline.toLocaleString('zh-CN')}）的 ${row.factor.toFixed(1)} 倍`;
   function renderInsights() {
-    const start=$('start').value,end=$('end').value,result=A.insights(D.days,start,end),host=$('insights'); host.replaceChildren(comparisonCard('本周 / 上周同期',result.week),comparisonCard('本月 / 上月同期',result.month));
-    const mix=el('div'); mix.append(el('h3','工作日 / 周末每日均值'),el('p',`${fmt(result.weekdays.average)} / ${fmt(result.weekends.average)} token`),el('small',`当前范围工作日已返回 ${result.weekdays.knownDays}/${result.weekdays.expectedDays} 天，周末 ${result.weekends.knownDays}/${result.weekends.expectedDays} 天；均值仅按已返回日期计算。`)); host.append(mix);
-    const high=$('highDays'); high.replaceChildren(el('p','高用量标准：至少有 7 个历史日期，达到此前 28 天已返回日期中位数的 2 倍；仅用于回顾。'));
-    for (const row of result.highDays.slice(-10).reverse()) { const button=el('button',`${row.date} · ${fmt(row.tokens)} token · ${row.factor.toFixed(1)} 倍`); button.onclick=() => { const found=grouped.find(g => row.date >= g.rangeStart && row.date <= g.rangeEnd); if (found) select(found); }; high.append(button); }
-    if (!result.highDays.length) high.append(el('p','此范围没有符合标准的日期，或历史样本不足。'));
+    const start=$('start').value,end=$('end').value,result=A.insights(D.days,start,end),host=$('insights');
+    host.replaceChildren(comparisonCard('本周与上周同期',result.week),comparisonCard('本月与上月同期',result.month));
+    const mix=el('div'); mix.append(el('h3','所选范围日均用量'),el('p','按已返回天数计算','change'));
+    for (const [name,group] of [['周一至周五',result.weekdays],['周六、周日',result.weekends]]) {
+      mix.append(el('p',name+' '+fmt(group.average)+' token'),el('small',`已返回 ${group.knownDays}/${group.expectedDays} 天`));
+    }
+    host.append(mix);
+    const high=$('highDays');
+    high.replaceChildren(el('h3','高用量日期'),el('p',highSummary(result)+(result.highDays.length>10 ? ' 仅展示最近 10 天。' : '')),
+      el('small','每一天都与此前 28 个自然日比较。至少需 7 天有数据，且中位数大于 0。'));
+    for (const row of result.highDays.slice(-10).reverse()) {
+      const button=el('button',highDetail(row));
+      button.onclick=()=>select({start:A.period(row.date,state.mode),rangeStart:row.date,rangeEnd:row.date});
+      high.append(button);
+    }
   }
   function render() {
     const start = $('start').value, end = $('end').value;
-    if (!start || !end || start > end || start < '2000-01-01' || end > '2100-12-31') { text('rangeError','请选择有效日期，开始日期不能晚于结束日期。当前图表保留上次有效范围。'); $('rangeError').hidden=false; $('export').disabled=true; $('openReport').disabled=true; return; }
+    const invalid=!start || !end || start>end || start<'2000-01-01' || end>'2100-12-31';
+    document.querySelectorAll('[data-mode]').forEach(button=>button.disabled=invalid);
+    if (invalid) { text('rangeError','请填写 2000 至 2100 年之间的有效日期，开始日期不能晚于结束日期。以下仍为上次有效范围。'); $('rangeError').hidden=false; $('export').disabled=true; $('openReport').disabled=true; return; }
     $('rangeError').hidden=true; $('export').disabled=false; $('openReport').disabled=false; state.selected=null; state.periodPage=0; state.taskPage=0; state.samplePage=0;
     grouped = A.aggregate(D.days,state.mode,start,end); const sum = A.totals(D.days,start,end);
     text('total',fmt(sum.tokens)); text('average',fmt(sum.average)); text('peak',sum.peak ? fmt(sum.peak.tokens) : '—'); text('peakDay',sum.peak ? sum.peak.start : '暂无已返回日期');
@@ -276,17 +349,18 @@
     const sampled = D.days.filter(r => r.date >= start && r.date <= end && A.valid(r.firstAt) && A.valid(r.lastAt));
     text('quota',A.valid(sum.quotaPoints) ? sum.quotaPoints.toFixed(2)+' 百分点' : '—'); text('quotaNote',sum.quotaIncompatible ? '额度口径有变，不合计百分点；非全天用量' : `${sum.quotaDays} 天有采样 · ${sampled.length ? time(Math.min(...sampled.map(r=>r.firstAt)))+' 至 '+time(Math.max(...sampled.map(r=>r.lastAt))) : '尚无保存区间'} · 已保存的部分增长，非全天用量`);
     text('chartTitle',{day:'每日',week:'每周',month:'每月'}[state.mode]+' token 趋势');
+    $('partialLegend').hidden=!grouped.some(r=>r.reportedDays>0 && r.reportedDays<r.expectedDays);
     state.resetPage=0; renderResetLedger(start,end); renderChart(); renderPeriods(); renderDetails(); renderInsights();
   }
   document.querySelectorAll('[data-mode]').forEach(button => { button.onclick = () => { state.mode=button.dataset.mode; document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed',String(b===button))); render(); }; });
   $('range').onchange = () => { preset(); render(); };
   for (const id of ['start','end']) $(id).onchange = () => { $('range').value='custom'; render(); };
   $('search').oninput = () => { state.taskPage=0; renderTasks(); };
-  $('clearSelection').onclick = () => { state.selected=null; state.taskPage=0; state.samplePage=0; renderChart(); renderDetails(); };
+  $('clearSelection').onclick = () => select(null);
   window.addEventListener('resize',renderChart);
   $('export').onclick = () => {
     const lines = [['周期开始','周期结束','服务端token','已返回日期数','范围天数','累计周额度百分比（至少_部分记录）','采样增长百分点（非全天用量）']];
-    for (const r of grouped) lines.push([r.rangeStart,r.rangeEnd,r.tokens ?? '',r.reportedDays,r.expectedDays,A.cumulativeQuota(D,r.rangeStart,r.rangeEnd).points ?? '',r.quotaPoints ?? '']);
+    for (const r of grouped) lines.push([r.rangeStart,r.rangeEnd,r.tokens ?? '',r.reportedDays,r.expectedDays,A.cumulativeQuota(D,r.rangeStart,r.rangeEnd,cycles).points ?? '',r.quotaPoints ?? '']);
     const blob = new Blob(['\uFEFF'+lines.map(r => r.join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}), url=URL.createObjectURL(blob), link=el('a'); link.href=url; link.download=`CodexWeekly-${state.mode}-${$('start').value}-${$('end').value}.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(url),1000);
   };
   function reportBounds() {
@@ -296,34 +370,79 @@
   }
   function makeReport() {
     const [start,end]=reportBounds(),host=$('reportPreview');
+    $('reportDate').disabled=$('reportMode').value==='range';
+    $('reportDate').closest('label').hidden=$('reportDate').disabled;
     const valid=start && end && start <= end && start >= '2000-01-01' && end <= '2100-12-31';
     $('reportError').hidden=!!valid; $('reportError').textContent=valid ? '' : '请选择有效的报告日期。'; $('printReport').disabled=!valid; $('downloadReport').disabled=!valid;
     if (!valid) { host.replaceChildren(); return; }
     const hidePaths=$('hidePaths').checked,hideTitles=$('hideTitles').checked,hideAccount=$('hideAccount').checked,includeNotes=$('includeNotes').checked;
     const title={week:'周报',month:'月报',range:'期间报告'}[$('reportMode').value],sum=A.totals(D.days,start,end),details=A.insights(D.days,start,end);
-    host.replaceChildren(el('h1','CodexWeekly · '+title),el('p',`${start} 至 ${end}`),el('p','Token 为账户服务端统计；工作记录与额度为本机观察。','report-meta'));
-    const savedQuota=A.quotaStatus(D,start,end),quotaSection=el('section'); quotaSection.append(el('h2','额度快照'));
-    quotaSection.append(el('p','期间累计使用周额度：'+cumulativeText(A.cumulativeQuota(D,start,end))+'（部分记录，100% 为一份周额度）'));
-    const reportExcess=A.cumulativeExcess(D,start,end); quotaSection.append(el('p','较每日 100÷7 参照：'+excessText(reportExcess)),el('p',excessNote(reportExcess),'report-meta'));
-    quotaSection.append(el('p',savedQuota ? `剩余额度 ${fmt(100-quotaPercent(savedQuota.used))}% · 重置后累计已用 ${fmt(quotaPercent(savedQuota.used))}%（长周期）` : '所选期间没有可用的额度快照。'),el('p',savedQuota ? `${savedQuota.source === 'saved' ? '保存' : '读取'}于 ${time(savedQuota.at)}；这是该次额度周期的累计已用，不是期间或全天消耗。` : '缺失额度保持未知，不补 0%。','report-meta')); host.append(quotaSection);
-    if (start <= D.today && end >= D.today) quotaSection.append(el('p',`${dailyQuota.label}${A.valid(dailyQuota.value) ? '：'+(dailyQuota.kind === 'reset_today' ? fmt(quotaPercent(dailyQuota.value))+'%' : dailyQuota.value.toFixed(2)+' 百分点') : ''}。${dailyQuota.detail}`));
-    const overview=el('section'); overview.append(el('h2','Token 用量概览'),el('p',`已返回 token：${fmt(sum.tokens)} · 每日均值：${fmt(sum.average)} · 单日峰值：${sum.peak ? fmt(sum.peak.tokens)+'（'+sum.peak.start+'）' : '—'}`),el('p',`数据覆盖：${sum.knownDays}/${sum.expectedDays} 天；未返回日期保持未知。采样期间增长：${A.valid(sum.quotaPoints) ? sum.quotaPoints.toFixed(2)+' 百分点（部分记录，非全天用量）' : '—'}`));
-    if (!hideAccount) overview.append(el('p','账户服务端累计 token：'+fmt(D.summary.lifetimeTokens)));
+    host.replaceChildren(el('h1','CodexWeekly · '+title),el('p',`${start} 至 ${end}`),el('p','Token 按账户的服务端日期统计。额度和工作记录按本机日期归档。','report-meta'));
+    const overview=el('section'),metrics=el('div',null,'report-summary');
+    for (const [name,value,note] of [
+      ['已返回 token 合计',sum.tokens,`已返回 ${sum.knownDays}/${sum.expectedDays} 天`],
+      ['日均 token',sum.average,'仅按有数据的日期计算'],
+      ['单日峰值',sum.peak?.tokens,sum.peak?.start || '暂无已返回日期']
+    ]) {
+      const item=el('div'); item.append(el('small',name),el('strong',fmt(value)),el('small',note)); metrics.append(item);
+    }
+    overview.append(metrics);
+    if (!hideAccount) overview.append(el('p','账户服务端累计 token（全部历史） '+fmt(D.summary.lifetimeTokens)));
     host.append(overview);
-    const comparison=el('section'),cards=el('div',null,'insights'); comparison.append(el('h2','同期比较')); cards.append(comparisonCard('本周 / 上周同期',details.week),comparisonCard('本月 / 上月同期',details.month)); comparison.append(cards,el('p',`工作日每日均值 ${fmt(details.weekdays.average)}（${details.weekdays.knownDays}/${details.weekdays.expectedDays} 天），周末 ${fmt(details.weekends.average)}（${details.weekends.knownDays}/${details.weekends.expectedDays} 天）。`)); host.append(comparison);
-    const daily=el('section'),table=el('table'),thead=el('thead'),head=el('tr'),tbody=el('tbody'); daily.append(el('h2','每日 Token 与采样增长')); for (const h of ['日期','Token','采样增长（非全天用量）']) head.append(el('th',h)); thead.append(head); table.append(thead,tbody);
-    for (const r of A.aggregate(D.days,'day',start,end)) { const row=el('tr'); row.append(el('td',r.start),el('td',fmt(r.tokens)),el('td',A.valid(r.quotaPoints) ? r.quotaPoints.toFixed(2)+' 百分点（部分）' : '—')); tbody.append(row); } daily.append(table); host.append(daily);
-    const high=el('section'); high.append(el('h2','高用量日期')); for (const row of details.highDays) high.append(el('p',`${row.date}：${fmt(row.tokens)} token，较此前 28 天中位数 ${row.factor.toFixed(1)} 倍（${row.knownDays} 个已返回日期）。`)); if (!details.highDays.length) high.append(el('p','没有符合标准的日期，或历史样本不足。')); host.append(high);
-    const work=el('section'); work.append(el('h2','每日工作记录')); const list=A.tasks(D.activity,start,end,'',records);
-    list.forEach((task,index) => { const item=el('article',null,'task'); item.append(el('h3',`${task.date || task.updatedDay} · ${hideTitles ? '任务 '+(index+1) : task.title}`),el('p',(hidePaths ? '项目已隐藏' : task.project+' · '+task.cwd)+(task.inferred || !records ? ' · 最近活动回填' : ' · 当日观察到的活动'))); const memo=notes[taskKey(task)]; if (includeNotes && typeof memo === 'string' && memo.trim()) item.append(el('p',memo,'report-note')); work.append(item); });
+    const savedQuota=A.quotaStatus(D,start,end),quotaSection=el('section'); quotaSection.append(el('h2','期间额度用量与末次快照'));
+    const reportExcess=A.cumulativeExcess(D,start,end,cycles);
+    quotaSection.append(el('p',A.valid(reportExcess.points)
+      ? '期间累计 '+cumulativeText(reportExcess)+' · 与每日参照相比，'+excessText(reportExcess)
+      : reportExcess.incompatible ? '期间有多种额度，无法合计。' : '记录不足，无法计算期间累计用量。'));
+    if (A.valid(reportExcess.points)) quotaSection.append(el('p','100% 为一份周额度。采样可能漏记，累计值为下限。同期参照为 '+excessNote(reportExcess),'report-meta'));
+    if (savedQuota) {
+      const used=quotaPercent(savedQuota.used);
+      quotaSection.append(el('p',`末次快照 · ${time(savedQuota.at)}${savedQuota.source==='cached' ? '（缓存）' : ''}`),
+        el('p',`该周期已用 ${used}% · 剩余 ${100-used}% · ${windowText(savedQuota.duration)}`));
+    } else quotaSection.append(el('p','所选期间没有可用的额度快照。'));
+    if (start<=D.today && end>=D.today && A.valid(dailyQuota.value)) {
+      quotaSection.append(el('p',D.today+' · '+dailyQuota.label.replace('今日','')+' '+dailyValue+'。'+dailyQuota.detail,'report-meta'));
+    }
+    host.append(quotaSection);
+    const comparison=el('section'),cards=el('div',null,'insights'); comparison.append(el('h2','同期比较'));
+    cards.append(comparisonCard('本周与上周同期',details.week),comparisonCard('本月与上月同期',details.month));
+    comparison.append(cards,el('p',`所选期间日均 token · 周一至周五 ${fmt(details.weekdays.average)}（${details.weekdays.knownDays}/${details.weekdays.expectedDays} 天），周末 ${fmt(details.weekends.average)}（${details.weekends.knownDays}/${details.weekends.expectedDays} 天）。`)); host.append(comparison);
+    const daily=el('section'),table=el('table'),thead=el('thead'),head=el('tr'),tbody=el('tbody');
+    const growth=sum.quotaIncompatible ? '额度口径有变，不合计' : A.valid(sum.quotaPoints) ? sum.quotaPoints.toFixed(2)+' 个百分点' : '无有效记录';
+    daily.append(el('h2','每日 Token 与采样增长'),el('p','采样增长合计 '+growth+'。只计同日快照间的增长，非全天用量。缺失值显示为“—”。','report-meta'));
+    for (const h of ['日期','Token','采样增长（百分点）']) head.append(el('th',h));
+    thead.append(head); table.append(thead,tbody);
+    for (const r of A.aggregate(D.days,'day',start,end)) {
+      const row=el('tr'); row.append(el('td',r.start),el('td',fmt(r.tokens)),el('td',r.quotaIncompatible ? '口径有变' : A.valid(r.quotaPoints) ? r.quotaPoints.toFixed(2) : '—')); tbody.append(row);
+    }
+    daily.append(table); host.append(daily);
+    const high=el('section'); high.append(el('h2','高用量日期'),el('p',highSummary(details)),el('p','此前 28 天中至少需 7 天有数据，且中位数大于 0。','report-meta'));
+    for (const row of details.highDays) high.append(el('p',highDetail(row)));
+    host.append(high);
+    const work=el('section'),list=A.tasks(D.activity,start,end,'',records);
+    work.append(el('h2','每日工作记录'));
+    if (list.length) {
+      const dates=new Set(list.map(task=>task.date || task.updatedDay));
+      work.append(el('p',`${dates.size} 天有记录，共 ${list.length} 条。同一任务可能跨天出现。`,'report-meta'));
+    }
+    list.forEach((task,index) => {
+      const item=el('article',null,hideTitles && hidePaths ? 'task brief' : 'task');
+      item.append(el('h3',`${task.date || task.updatedDay} · ${hideTitles ? '记录 '+(index+1) : task.title}`));
+      const source=task.inferred || !records ? '最近活动回填' : '当日观察';
+      item.append(el('p',hidePaths ? source : [task.project,task.cwd,source].filter(Boolean).join(' · ')));
+      const memo=notes[taskKey(task)];
+      if (includeNotes && typeof memo==='string' && memo.trim()) item.append(el('p',memo,'report-note'));
+      work.append(item);
+    });
     if (!list.length) work.append(el('p','此范围没有已保存的本机工作记录。')); host.append(work);
-    host.append(el('p',`额度快照保存于 ${time(D.lastSavedAt)}；token 更新至 ${A.collection(D,Date.now()/1000).tokensThrough || '未返回'}。工作记录不是全部工作或项目 token 分摊；同一任务可以在多天出现。报告含全部期间明细，不受页面分页影响。`,'report-meta'),el('footer',`CodexWeekly · ${hidePaths && hideTitles && hideAccount ? '已隐藏标题、项目和账户累计信息' : '包含所选展示信息'} · ${new Date().toLocaleString('zh-CN',{hour12:false})}`));
+    host.append(el('p','仅包含本机观察到的活动，无法据此分摊 token。'+(D.activity.truncated ? '最近一次任务列表未完整返回。' : ''),'report-meta'),
+      el('footer',`CodexWeekly · ${hidePaths && hideTitles && hideAccount ? '已隐藏标题、项目和账户累计信息' : '包含所选展示信息'}${includeNotes ? ' · 已选择包含备注' : ''} · ${new Date().toLocaleString('zh-CN',{hour12:false})}`));
   }
   function reportHTML() {
     const doc=document.implementation.createHTMLDocument($('reportPreview').querySelector('h1').textContent);
     const charset=doc.createElement('meta'); charset.setAttribute('charset','utf-8'); const viewport=doc.createElement('meta'); viewport.name='viewport'; viewport.content='width=device-width,initial-scale=1';
     const policy=doc.createElement('meta'); policy.httpEquiv='Content-Security-Policy'; policy.content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-    const style=doc.createElement('style'); style.textContent=document.querySelector('style').textContent+'body{background:white;max-width:1000px;margin:auto}.report{border-radius:0}'; doc.head.append(charset,viewport,policy,style); doc.body.append(doc.importNode($('reportPreview'),true));
+    const style=doc.createElement('style'); style.textContent=document.querySelector('style').textContent+':root{color-scheme:light}body{background:white;max-width:1000px;margin:auto}.report{border-radius:0}'; doc.head.append(charset,viewport,policy,style); doc.body.append(doc.importNode($('reportPreview'),true));
     return '<!doctype html>\n'+doc.documentElement.outerHTML;
   }
   $('openReport').onclick=() => { $('reportDate').value=$('end').value; makeReport(); $('reportDialog').showModal(); };

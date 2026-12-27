@@ -151,6 +151,7 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
 @property(nonatomic) NSTimer *refreshTimer, *countdownTimer, *animationTimer;
 @property(nonatomic) CodexUsageReader *reader;
 @property(nonatomic) UsageHistory *history;
+@property(nonatomic, strong) dispatch_queue_t historyQueue;
 @property(nonatomic) NSDictionary *usage;
 @property(nonatomic) NSDate *lastRefresh;
 @property(nonatomic) NSString *readError, *historyError, *settingsError;
@@ -161,6 +162,12 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
 @end
 
 @implementation AppDelegate
+- (instancetype)init {
+    if ((self = [super init])) {
+        _historyQueue = dispatch_queue_create("local.codexweekly.history", DISPATCH_QUEUE_SERIAL);
+    }
+    return self;
+}
 - (NSString *)dataDirectory {
     NSString *override = NSProcessInfo.processInfo.environment[@"CW_DATA_DIR"];
     return override.length ? override : [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/CodexWeekly"];
@@ -192,6 +199,8 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
 - (void)applicationWillTerminate:(NSNotification *)notification {
     [NSApp removeObserver:self forKeyPath:@"currentSystemPresentationOptions"];
     self.stopping = YES; [self.refreshTimer invalidate]; [self.countdownTimer invalidate]; [self.animationTimer invalidate]; [self.reader cancel]; [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
+    // Finish already queued atomic writes, without waiting for the CLI.
+    dispatch_sync(self.historyQueue, ^{});
     if(self.statusItem) [NSStatusBar.systemStatusBar removeStatusItem:self.statusItem];
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible { [self showWindow]; return YES; }
@@ -381,6 +390,31 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
     return menu;
 }
 - (void)quit { [NSApp terminate:nil]; }
+- (void)saveUsage:(NSDictionary *)usage at:(NSDate *)date {
+    NSString *key = usage[@"accountKey"], *path = [self analysisPathForAccount:key];
+    UsageHistory *history = self.history;
+    dispatch_async(self.historyQueue, ^{
+        NSError *error = nil;
+        NSUInteger count = [history.data[@"accounts"][key ?: @""][@"resetEvents"] count];
+        BOOL due = [history isRecordDueAt:date account:key];
+        BOOL saved;
+        @autoreleasepool {
+            // Release temporary history buffers before building a second large document.
+            saved = due ? [history recordUsage:usage at:date error:&error] : [history observeUsage:usage at:date error:&error];
+        }
+        NSDictionary *profile = history.data[@"accounts"][key ?: @""];
+        if (saved && (due || [profile[@"resetEvents"] count] != count) && [NSFileManager.defaultManager fileExistsAtPath:path]) {
+            CWWriteAnalysis(profile,NSBundle.mainBundle.resourcePath,path,&error);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.stopping) return;
+            self.historyError = error.localizedDescription;
+            self.refreshing = NO;
+            [self updateUI];
+            if (self.historyWindow) [self reloadHistory];
+        });
+    });
+}
 - (void)refresh {
     if (self.refreshing || self.stopping) return; self.refreshing = YES; [self updateUI]; [self startAnimation];
     CodexUsageReader *reader = [CodexUsageReader new]; reader.cliPath = CodexUsageReader.discoverCLI; self.reader = reader;
@@ -388,24 +422,19 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
         NSError *error = nil; NSDictionary *usage = [reader readUsage:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (self.stopping) return; self.refreshing = NO; self.reader = nil;
+            if (self.stopping) return;
+            self.reader = nil;
             if (usage) {
-                self.usage = usage; self.readError = nil; self.lastRefresh = NSDate.date; NSError *historyError = nil;
-                NSUInteger eventCount=[self.history.data[@"accounts"][usage[@"accountKey"]][@"resetEvents"] count];
-                if ([self.history isRecordDueAt:self.lastRefresh account:usage[@"accountKey"]]) {
-                    BOOL saved = [self.history recordUsage:usage at:self.lastRefresh error:&historyError];
-                    NSString *path = [self analysisPathForAccount:usage[@"accountKey"]];
-                    if (saved && [NSFileManager.defaultManager fileExistsAtPath:path]) CWWriteAnalysis(self.history.data[@"accounts"][usage[@"accountKey"]],NSBundle.mainBundle.resourcePath,path,&historyError);
-                } else {
-                    BOOL observed=[self.history observeUsage:usage at:self.lastRefresh error:&historyError];
-                    NSString *path=[self analysisPathForAccount:usage[@"accountKey"]];
-                    if (observed && [self.history.data[@"accounts"][usage[@"accountKey"]][@"resetEvents"] count]!=eventCount && [NSFileManager.defaultManager fileExistsAtPath:path]) CWWriteAnalysis(self.history.data[@"accounts"][usage[@"accountKey"]],NSBundle.mainBundle.resourcePath,path,&historyError);
-                }
-                self.historyError = historyError.localizedDescription;
+                self.usage = usage; self.readError = nil; self.lastRefresh = NSDate.date;
+                [self saveUsage:usage at:self.lastRefresh];
                 self.animationFrom = self.bar.percent; self.animationTo = 100-[usage[@"long"][@"usedPercent"] doubleValue]; self.animationStart = NSDate.timeIntervalSinceReferenceDate;
                 if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion || !self.window.visible) self.bar.percent = self.animationTo; else [self startAnimation]; [self maybeNotify];
-            } else self.readError = error.localizedDescription ?: @"无法读取用量";
-            [self updateUI]; if (self.historyWindow) [self reloadHistory];
+            } else {
+                self.refreshing = NO;
+                self.readError = error.localizedDescription ?: @"无法读取用量";
+                if (self.historyWindow) [self reloadHistory];
+            }
+            [self updateUI];
         });
     });
 }
@@ -444,11 +473,12 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
         // The card uses only the reset estimate; it does not display daily history.
         NSDictionary *game=CWQuotaGameStatus(nil,quota,NSDate.date);
         BOOL known=[game[@"netPoints"] isKindOfClass:NSNumber.class]; double net=known ? [game[@"netPoints"] doubleValue] : 0;
-        NSString *amount=known ? [NSString stringWithFormat:@"%@ %.2f%%",net>=0 ? @"多用" : @"少用",fabs(net)] : @"暂无法估算";
+        BOOL even=[game[@"modelLevel"] isEqual:@"even"];
+        NSString *amount=!known ? @"暂无法估算" : even ? @"基本持平" : [NSString stringWithFormat:@"%@ %.2f%%",net>=0 ? @"多用" : @"少用",fabs(net)];
         NSColor *benefit=[self.theme isEqual:@"letter"] ? Ink() : Ivory();
-        if(known && net<0) benefit=[self.theme isEqual:@"letter"] ? Rust() : [NSColor colorWithRed:0.99 green:0.72 blue:0.51 alpha:1];
+        if([game[@"modelLevel"] isEqual:@"loss"]) benefit=[self.theme isEqual:@"letter"] ? Rust() : [NSColor colorWithRed:0.99 green:0.72 blue:0.51 alpha:1];
         self.usedLabel.textColor=benefit;
-        self.usedLabel.font=known ? DisplayFont([self.theme isEqual:@"letter"] ? 19 : 23) : ChineseFont(13);
+        self.usedLabel.font=known && !even ? DisplayFont([self.theme isEqual:@"letter"] ? 19 : 23) : ChineseFont(13);
         NSMutableAttributedString *metric=[[NSMutableAttributedString alloc] initWithString:amount attributes:@{NSFontAttributeName:self.usedLabel.font,NSForegroundColorAttributeName:benefit}];
         NSRange wordRange=[amount rangeOfString:@" "];
         if (wordRange.location!=NSNotFound) [metric addAttribute:NSFontAttributeName value:ChineseFont([self.theme isEqual:@"letter"] ? 13 : 15) range:NSMakeRange(0,wordRange.location)];
@@ -508,7 +538,8 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
     if (![NSFileManager.defaultManager isExecutableFileAtPath:path ?: @""]) { self.settingsError = @"未找到有效的 Codex CLI"; [self updateUI]; return; } [NSUserDefaults.standardUserDefaults setObject:path forKey:@"codexPath"]; self.settingsError = nil; [self refresh];
 }
 - (void)copyDiagnostics {
-    NSString *text = [NSString stringWithFormat:@"CodexWeekly 2.6.1\nCLI: %@\n更新: %@\n%@\n额度错误: %@\n历史错误: %@\nToken: %@\n工作记录: %@\n设置: %@",CodexUsageReader.discoverCLI ?: @"未找到",self.lastRefresh ?: @"无",CWCollectionStatus(self.history.data[@"accounts"][self.usage[@"accountKey"] ?: @""],NSDate.date),self.readError ?: @"无",self.historyError ?: @"无",self.usage[@"tokenError"] ?: @"可用",self.usage[@"activityError"] ?: @"无错误",self.settingsError ?: @"无"];
+    NSString *version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"开发版";
+    NSString *text = [NSString stringWithFormat:@"CodexWeekly %@\nCLI: %@\n更新: %@\n%@\n额度错误: %@\n历史错误: %@\nToken: %@\n工作记录: %@\n设置: %@",version,CodexUsageReader.discoverCLI ?: @"未找到",self.lastRefresh ?: @"无",CWCollectionStatus(self.history.data[@"accounts"][self.usage[@"accountKey"] ?: @""],NSDate.date),self.readError ?: @"无",self.historyError ?: @"无",self.usage[@"tokenError"] ?: @"可用",self.usage[@"activityError"] ?: @"无错误",self.settingsError ?: @"无"];
     [NSPasteboard.generalPasteboard clearContents]; [NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString]; self.statusLabel.stringValue = @"诊断已复制，可粘贴查看完整原因";
 }
 - (void)showHistory {
@@ -554,11 +585,23 @@ static NSImage *StatusBadgeImage(NSString *theme,NSString *value,BOOL warning,BO
 - (void)openDataDirectory { [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:self.dataDirectory]]; }
 - (NSString *)analysisPathForAccount:(NSString *)key { return [[self.dataDirectory stringByAppendingPathComponent:@"analysis"] stringByAppendingPathComponent:[NSString stringWithFormat:@"analysis-%@.html",key ?: @"unavailable"]]; }
 - (void)showAnalysis {
-    NSString *key = self.usage[@"accountKey"], *path = [self analysisPathForAccount:key]; NSError *error = nil;
-    NSMutableDictionary *profile = [self.history.data[@"accounts"][key ?: @""] mutableCopy];
-    if (profile && self.lastRefresh) profile[@"currentQuota"] = @{@"used":self.usage[@"long"][@"usedPercent"],@"at":@(self.lastRefresh.timeIntervalSince1970),@"date":CWDateKey(self.lastRefresh),@"duration":self.usage[@"long"][@"windowDurationMins"],@"reset":self.usage[@"long"][@"resetsAt"],@"source":self.readError ? @"cached" : @"refresh",@"limitId":self.usage[@"limitId"]};
-    if (!CWWriteAnalysis(profile,NSBundle.mainBundle.resourcePath,path,&error)) { self.settingsError = error.localizedDescription; [self updateUI]; return; }
-    self.settingsError = nil; NSURLComponents *url = [NSURLComponents componentsWithURL:[NSURL fileURLWithPath:path] resolvingAgainstBaseURL:NO]; [NSWorkspace.sharedWorkspace openURL:url.URL];
+    NSString *key = self.usage[@"accountKey"], *path = [self analysisPathForAccount:key];
+    if (!key) { self.settingsError = @"当前账户不可用，无法打开分析"; [self updateUI]; return; }
+    UsageHistory *history = self.history;
+    NSDictionary *current = self.lastRefresh ? @{@"used":self.usage[@"long"][@"usedPercent"],@"at":@(self.lastRefresh.timeIntervalSince1970),@"date":CWDateKey(self.lastRefresh),@"duration":self.usage[@"long"][@"windowDurationMins"],@"reset":self.usage[@"long"][@"resetsAt"],@"source":self.readError ? @"cached" : @"refresh",@"limitId":self.usage[@"limitId"]} : nil;
+    // Queue behind an in-progress refresh so a manual export sees that save.
+    dispatch_async(self.historyQueue, ^{
+        NSMutableDictionary *profile = [history.data[@"accounts"][key] mutableCopy];
+        if (current) profile[@"currentQuota"] = current;
+        NSError *error = nil;
+        BOOL written = CWWriteAnalysis(profile,NSBundle.mainBundle.resourcePath,path,&error);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.stopping || ![key isEqual:self.usage[@"accountKey"]]) return;
+            self.settingsError = error.localizedDescription;
+            if (!written) { [self updateUI]; return; }
+            [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path]];
+        });
+    });
 }
 @end
 

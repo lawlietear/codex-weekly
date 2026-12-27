@@ -313,6 +313,7 @@ def write_analysis(profile, path, resources=None, now=None, quota=None):
     if profile is None:
         raise ValueError("当前账户还没有保存记录，请等候首次成功采集")
     resources = Path(resources) if resources is not None else analysis_resources()
+    generated = now if now is not None else datetime.now().timestamp()
     payload = {
         "days": list(profile["days"].values()),
         "hourlySamples": list(profile.get("hourlySamples", {}).values()),
@@ -328,13 +329,13 @@ def write_analysis(profile, path, resources=None, now=None, quota=None):
         "tokensCheckedAt": profile.get("tokensCheckedAt"),
         "lastSavedAt": profile.get("lastSample", {}).get("at"),
         "currentQuota": quota or profile.get("quotaObservation") or profile.get("lastSample"),
-        "generatedAt": now if now is not None else datetime.now().timestamp(),
-        "today": datetime.fromtimestamp(now).strftime("%Y-%m-%d") if now is not None else date.today().isoformat(),
+        "generatedAt": generated,
+        "today": datetime.fromtimestamp(generated).date().isoformat(),
     }
     html = (resources / "analysis.html").read_text(encoding="utf-8")
     html = html.replace("__CW_DATA_JS__", (resources / "analysis-data.js").read_text(encoding="utf-8"))
     html = html.replace("__CW_UI_JS__", (resources / "analysis-ui.js").read_text(encoding="utf-8"))
     html = html.replace("__CW_COVER__", base64.b64encode((resources / "analysis-cover.jpg").read_bytes()).decode("ascii"))
-    html = html.replace("__CW_DATA__", json.dumps(payload, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c"))
+    html = html.replace("__CW_DATA__", json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c"))
     atomic_write(path, html)
     return Path(path)

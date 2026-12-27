@@ -31,7 +31,7 @@ from session_quota import read_session_quota
 REFRESH_INTERVAL_SEC = 5 * 60
 REQUEST_TIMEOUT_SEC = 12
 APP_NAME = "CodexWeekly"
-APP_VERSION = "2.6.5"
+APP_VERSION = "2.6.6"
 APP_USER_MODEL_ID = "CodexWeekly.App"
 SETTINGS_FILENAME = "settings.json"
 _GUI_RELAUNCH_ENV = "CODEX_WEEKLY_GUI_RELAUNCHED"
@@ -168,9 +168,8 @@ def read_weekly_usage(codex_path, include_activity=False, stop_event=None):
         [codex_path, "app-server", "--stdio"],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE,
         text=False,
-        bufsize=0,
         **_hidden_process_options(),
     )
     try:
@@ -178,6 +177,20 @@ def read_weekly_usage(codex_path, include_activity=False, stop_event=None):
         responses = {}
         closed = False
         diagnostics = []
+
+        def log_diagnostic(message):
+            with condition:
+                diagnostics.append(message.strip())
+                diagnostics[:] = diagnostics[-3:]
+
+        def drain_stderr():
+            # Keep diagnostics out of the JSON stream, including mid-response writes.
+            with proc.stderr:
+                for line in proc.stderr:
+                    log_diagnostic(line.decode("utf-8", errors="replace"))
+
+        errors = threading.Thread(target=drain_stderr, daemon=True)
+        errors.start()
 
         def reader():
             nonlocal closed
@@ -191,21 +204,23 @@ def read_weekly_usage(codex_path, include_activity=False, stop_event=None):
                     try:
                         message = json.loads(line.decode("utf-8"))
                     except (UnicodeDecodeError, json.JSONDecodeError):
-                        diagnostics.append(line.decode("utf-8", errors="replace").strip())
-                        diagnostics[:] = diagnostics[-3:]
+                        log_diagnostic(line.decode("utf-8", errors="replace"))
                         continue
                     if isinstance(message, dict) and isinstance(message.get("id"), int):
                         with condition:
                             responses[message["id"]] = message
                             condition.notify_all()
             except Exception as exc:
-                diagnostics.append(str(exc))
+                log_diagnostic(str(exc))
             finally:
+                proc.stdout.close()
+                errors.join(timeout=0.1)
                 with condition:
                     closed = True
                     condition.notify_all()
 
-        threading.Thread(target=reader, daemon=True).start()
+        responses_thread = threading.Thread(target=reader, daemon=True)
+        responses_thread.start()
 
         def send(payload):
             proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
@@ -296,7 +311,10 @@ def read_weekly_usage(codex_path, include_activity=False, stop_event=None):
         return usage
     finally:
         if proc.stdin:
-            proc.stdin.close()
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
         try:
             proc.terminate()
         except Exception:
@@ -306,6 +324,7 @@ def read_weekly_usage(codex_path, include_activity=False, stop_event=None):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=2)
+        responses_thread.join(timeout=0.25)
 
 
 def _read_activity(request):
@@ -338,15 +357,15 @@ def _read_activity(request):
                     continue
                 if thread["id"] in ids:
                     continue
+                if len(threads) == 1000:
+                    truncated = True
+                    break
                 ids.add(thread["id"])
                 title = thread.get("name") if isinstance(thread.get("name"), str) and thread["name"] else "未命名任务"
                 cwd = thread.get("cwd") if isinstance(thread.get("cwd"), str) else ""
                 threads.append({"id": thread["id"], "title": title, "project": ntpath.basename(cwd.rstrip("\\/")) or "无项目", "cwd": cwd, "updatedAt": thread["updatedAt"], "updatedDay": datetime.fromtimestamp(thread["updatedAt"]).strftime("%Y-%m-%d"), "archived": archived})
             cursor = page.get("nextCursor") if isinstance(page.get("nextCursor"), str) else None
-            if past_cutoff:
-                break
-            if len(threads) >= 1000:
-                truncated = True
+            if past_cutoff or truncated:
                 break
             if not cursor:
                 break
@@ -939,9 +958,13 @@ class DisplayWindow:
             quota = {"used":usage["usedPercent"], "at":refresh, "duration":usage["windowDurationMins"],
                      "reset":usage.get("resetsAt"), "limitId":usage["limitId"], "source":"cached" if error else "refresh"}
             # The card displays only the current-quota reset estimate.
-            net = quota_game_status(None, quota, time.time())["netPoints"]
-            benefit = "{} {:.2f}%".format("多用" if net>=0 else "少用", abs(net)) if number(net) else "暂无法估算"
-            loss = number(net) and net<0
+            game = quota_game_status(None, quota, time.time())
+            net = game["netPoints"]
+            loss = game["modelLevel"] == "loss"
+            if game["modelLevel"] == "even":
+                benefit = "基本持平"
+            else:
+                benefit = "{} {:.2f}%".format("少用" if loss else "多用", abs(net)) if number(net) else "暂无法估算"
             countdown, _detail = _format_reset_details(usage.get("resetsAt"))
             if number(usage.get("resetsAt")):
                 reset_date = "下次重置 " + datetime.fromtimestamp(usage["resetsAt"]).strftime("%m-%d %H:%M")

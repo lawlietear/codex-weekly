@@ -29,7 +29,16 @@ int main(void) {
                 if (![m[@"params"] isKindOfClass:NSDictionary.class]) error = @{@"code":@-32600,@"message":@"missing params"};
                 else result = @{@"account":@{@"type":@"chatgpt",@"id":@"fixture"}};
             } else if ([method isEqual:@"thread/list"]) {
-                if ([mode isEqual:@"thread-error"]) error = @{@"code":@-32601,@"message":@"thread listing unavailable"};
+                if ([mode hasPrefix:@"activity-limit-"]) {
+                    BOOL archive=[m[@"params"][@"archived"] boolValue];
+                    NSInteger start=archive ? 960 : [m[@"params"][@"cursor"] integerValue];
+                    NSInteger end=archive ? ([mode hasSuffix:@"exact"] ? 1000 : 1060) : MIN(960,start+100);
+                    NSMutableArray *rows=[NSMutableArray array];
+                    NSNumber *now=@(NSDate.date.timeIntervalSince1970);
+                    for (NSInteger i=start;i<end;i++) [rows addObject:@{@"id":@(i).stringValue,@"updatedAt":now}];
+                    result=@{@"data":rows,@"nextCursor":end<960 ? @(end).stringValue : NSNull.null};
+                }
+                else if ([mode isEqual:@"thread-error"]) error = @{@"code":@-32601,@"message":@"thread listing unavailable"};
                 else result = @{@"data":@[@{@"id":[m[@"params"][@"archived"] boolValue] ? @"old-task" : @"task",@"name":@"修复额度统计",@"cwd":@"/example/project",@"updatedAt":@(NSDate.date.timeIntervalSince1970)}],@"nextCursor":NSNull.null};
             }
             if ([mode isEqual:@"legacy"] && [method isEqual:@"account/rateLimits/read"] && !error) { NSMutableDictionary *old = [result mutableCopy]; [old removeObjectForKey:@"accountId"]; result = old; }

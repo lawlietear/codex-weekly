@@ -194,21 +194,24 @@ class HistoryPerformanceTests(unittest.TestCase):
         self.assertTrue(history.record_usage(usage, stamp("2026-10-31 00:05:00")))
         self.assertEqual(profile_a_before, history.data["accounts"]["a"])
 
-    def test_batched_sampling_matches_single_day_results(self):
+    def test_batched_sampling_tracks_peaks_through_unselected_days(self):
         start = stamp("2026-10-30 00:00:00")
 
         def sample(day, hour, used):
             return {"at": start + day * 86400 + hour * 3600, "used": used,
                     "reset": start + 7 * 86400, "duration": 10080, "limitId": "codex"}
 
-        data = {"hourlySamples": [sample(0, 0, 10), sample(0, 1, 18), sample(1, 0, 20),
-                                  sample(1, 1, 27), sample(2, 0, 30)]}
-        days = ["2026-10-30", "2026-10-31", "2026-11-01"]
-        expected = {day: quota_math.sampling_growth(data, day) for day in days}
-        if hasattr(quota_math, "sampling_growth_by_day"):
-            self.assertEqual(expected, quota_math.sampling_growth_by_day(data, days))
-        else:
-            self.skipTest("frozen baseline does not contain the daily batch optimization")
+        data = {"hourlySamples": [
+            sample(0, 0, 10), sample(0, 1, 18), sample(1, 0, 30),
+            sample(2, 0, 20), sample(2, 1, 32), sample(3, 0, 33), sample(3, 1, 33),
+            sample(4, 0, 40), dict(sample(4, 1, 42), limitId="other"),
+        ]}
+        days = ["2026-10-30", "2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"]
+        batch = quota_math.sampling_growth_by_day(data, days)
+        self.assertEqual(set(days), set(batch))
+        self.assertEqual([8, 2, 0, None, None], [batch[day]["points"] for day in days])
+        self.assertTrue(batch["2026-11-03"]["incompatible"])
+        self.assertFalse(batch["2026-11-04"]["incompatible"])
 
     def test_card_net_points_match_full_history_for_current_quota_only(self):
         full_profile = legacy_history()["accounts"]["a"]

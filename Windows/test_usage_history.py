@@ -515,6 +515,11 @@ class HistoryTests(unittest.TestCase):
             self.assertTrue(rendered[-1]["cached"])
             self.assertEqual("重置待确认", rendered[-1]["countdown"])
             self.assertEqual("暂无法估算", rendered[-1]["benefit"])
+            display.update(usage=usage(0, self.start+604799), last_refresh=self.start)
+            with patch.object(time, "time", return_value=self.start):
+                display._apply_latest_state()
+            self.assertEqual("基本持平", rendered[-1]["benefit"])
+            self.assertFalse(rendered[-1]["loss"])
             display.update(usage=usage(20),error="offline")
             display._apply_latest_state()
 
@@ -663,7 +668,7 @@ class RPCTests(unittest.TestCase):
         if mode == "activity-error":
             responses[-3] = {"id":100,"error":{"code":-32601,"message":"thread listing unavailable"}}
         process = FakeProcess(b"".join(json.dumps(r).encode()+b"\n" for r in responses))
-        with patch.object(codex_weekly.subprocess,"Popen",return_value=process):
+        with patch.object(codex_weekly.subprocess,"Popen",return_value=process), patch.object(codex_weekly,"read_session_quota",return_value=[]):
             result = codex_weekly.read_weekly_usage("codex",include_activity=activity)
         sent = [json.loads(line) for line in process.stdin.getvalue().splitlines()]
         return result,sent
@@ -678,6 +683,21 @@ class RPCTests(unittest.TestCase):
         pages = [p for p in sent if p["method"] == "thread/list"]
         self.assertEqual("next",pages[1]["params"]["cursor"])
         self.assertTrue(pages[2]["params"]["archived"])
+
+    def test_activity_limit_crossing_from_active_to_archive(self):
+        now = time.time()
+        for archived_count in (40, 100):
+            def request(_identifier, _method, params):
+                start = 960 if params["archived"] else int(params.get("cursor", 0))
+                end = 960 + archived_count if params["archived"] else min(960, start+100)
+                return {"data": [{"id":str(i), "updatedAt":now} for i in range(start,end)],
+                        "nextCursor": str(end) if end<960 else None}
+
+            result = codex_weekly._read_activity(request)
+            self.assertEqual(1000, len(result["threads"]))
+            self.assertEqual("999", result["threads"][-1]["id"])
+            self.assertTrue(result["threads"][-1]["archived"])
+            self.assertEqual(archived_count>40, result["truncated"])
 
     def test_optional_endpoint_failures_preserve_quota(self):
         for mode in ("tokens-error","activity-error","verify-error"):
@@ -711,7 +731,7 @@ class RPCTests(unittest.TestCase):
     def test_stopping_cancels_a_hanging_request_and_terminates_cli(self):
         exited = threading.Event()
         process = FakeProcess(b"")
-        process.stdout = SimpleNamespace(readline=lambda: (exited.wait(timeout=2),b"")[1])
+        process.stdout = SimpleNamespace(readline=lambda: (exited.wait(timeout=2),b"")[1], close=MagicMock())
         process.terminate = exited.set
         stop = threading.Event()
         failures = []
@@ -728,6 +748,8 @@ class RPCTests(unittest.TestCase):
             worker.join(timeout=1)
         self.assertFalse(worker.is_alive())
         self.assertTrue(exited.is_set())
+        process.stdout.close.assert_called_once_with()
+        self.assertTrue(process.stderr.closed)
         self.assertEqual(["读取已取消"],failures)
 
 

@@ -26,6 +26,7 @@ class FakeProcess:
     def __init__(self, messages):
         self.stdin = CapturedInput()
         self.stdout = io.BytesIO(messages)
+        self.stderr = io.BytesIO()
 
     def terminate(self):
         pass
@@ -214,11 +215,20 @@ class CodexWeeklyTests(unittest.TestCase):
         self.assertEqual("2分钟前", codex_weekly._format_relative_time(880, now=1000))
 
     def test_startup_diagnostic_is_returned_instead_of_timing_out(self):
-        process = FakeProcess(b"Error: failed to initialize sqlite state runtime\n")
+        process = FakeProcess(b"")
+        process.stderr = io.BytesIO(b"Error: failed to initialize sqlite state runtime\n")
 
         with patch.object(codex_weekly.subprocess, "Popen", return_value=process):
             with self.assertRaisesRegex(RuntimeError, "failed to initialize sqlite"):
                 codex_weekly.read_weekly_usage("codex.exe")
+
+    def test_diagnostic_json_cannot_satisfy_a_protocol_request(self):
+        process = FakeProcess(b'{"id":1,"result":{}}\n')
+        process.stderr = io.BytesIO(b'{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":80,"windowDurationMins":10080}}}}\n')
+        with patch.object(codex_weekly.subprocess, "Popen", return_value=process) as popen:
+            with self.assertRaises(codex_weekly.RPCError):
+                codex_weekly.read_weekly_usage("codex.exe")
+            self.assertEqual(codex_weekly.subprocess.PIPE, popen.call_args.kwargs["stderr"])
 
     def test_desktop_bundled_cli_is_found_without_path_alias(self):
         bundled_cli = r"C:\Users\test\AppData\Local\OpenAI\Codex\bin\current\codex.exe"
